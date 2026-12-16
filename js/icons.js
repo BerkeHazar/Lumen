@@ -52,6 +52,16 @@ const P = {
     '<circle cx="12" cy="12" r="8"/>' +
     '<path d="M12 4a8 8 0 010 16z" fill="currentColor" stroke="none"/>',
 
+  /* kopyala */
+  copy:
+    '<rect x="9" y="9" width="11" height="11"/><path d="M5 15H4a1 1 0 01-1-1V4a1 1 0 011-1h10a1 1 0 011 1v1"/>',
+
+  /* onay */
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+
+  /* dışa aktar */
+  download: '<path d="M12 4.5v11"/><path d="M7.5 11.5L12 16l4.5-4.5"/><path d="M4.5 19.5h15"/>',
+
   /* kapat */
   close: '<path d="M6.6 6.6l10.8 10.8M17.4 6.6L6.6 17.4"/>',
 

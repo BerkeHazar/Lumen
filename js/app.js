@@ -36,6 +36,9 @@ const S = {
   sayStage: null,      // 'loading' | 'playing' | 'fallback'
   hero: true,          // giriş ekranı: logo + isim + çubuk ortada mı
   counts: null,        // manifest'ten gelen madde sayıları { 'en-tr', 'tr-en' }
+  filter: 'all',       // arama filtresi: all | phrase | colloquial | tech
+  copied: false,       // madde kopyalandı mı
+  density: 'normal',   // görünüm yoğunluğu: compact | normal | large
 };
 
 /**
@@ -141,6 +144,11 @@ function applyTheme() {
   try { localStorage.setItem('lumen.theme', S.theme); } catch { /* yok say */ }
 }
 
+function applyDensity() {
+  document.documentElement.dataset.density = S.density || 'normal';
+  try { localStorage.setItem('lumen.density', S.density || 'normal'); } catch { /* yok say */ }
+}
+
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (S.theme === 'auto') applyTheme();
 });
@@ -176,9 +184,26 @@ function clearToast() {
 
 /* --------------------------------------------------------------- görünümler */
 
+const FILTER_CATS = {
+  phrase: new Set(['phrase']),
+  colloquial: new Set(['argo', 'günlük']),
+  tech: new Set(['teknik', 'tıp', 'hukuk', 'bilişim', 'ticaret', 'botanik', 'siyaset', 'otomotiv']),
+};
+
+function filteredResults() {
+  if (S.filter === 'all') return S.results;
+  const set = FILTER_CATS[S.filter];
+  return S.results.filter((r) => {
+    const p = String(r.pos || '').toLowerCase();
+    if (S.filter === 'phrase') return p === 'phrase' || String(r.w || '').includes(' ');
+    return set ? set.has(p) : true;
+  });
+}
+
 function viewSearch() {
   const q = S.query;
   const dirLabel = S.direction === 'en-tr' ? 'İngilizce' : 'Türkçe';
+  const shownResults = q ? filteredResults() : [];
 
   let body = '';
 
@@ -192,7 +217,10 @@ function viewSearch() {
     const n = search.size ? search.size() : 0;
     const c = counts();
     const randomBtn = n
-      ? `<button class="textbtn" data-act="random">Rastgele bir kelime <span aria-hidden="true">→</span></button>`
+      ? `<div class="home-actions">
+           <button class="textbtn" data-act="random">Rastgele bir kelime <span aria-hidden="true">→</span></button>
+           <button class="textbtn" data-act="random-phrase">Rastgele bir deyim <span aria-hidden="true">→</span></button>
+         </div>`
       : '';
 
     if (recent.length) {
@@ -232,7 +260,7 @@ function viewSearch() {
           ${randomBtn ? `<div class="home-random">${randomBtn}</div>` : ''}
         </div>`;
     }
-  } else if (!S.results.length) {
+  } else if (!shownResults.length) {
     body = `<div class="empty">
       ${icon('search', { size: 34 })}
       <h3>Sonuç yok</h3>
@@ -242,7 +270,7 @@ function viewSearch() {
     <div id="suggest"></div>`;
   } else {
     body = `<ul class="results" role="listbox" aria-label="Arama sonuçları">
-      ${S.results.map((r, i) => `
+      ${shownResults.map((r, i) => `
         <li><button class="result" role="option" aria-selected="${i === S.cursor}"
               data-open="${esc(r.w)}" data-idx="${i}">
           <span class="w">${mark(r.w, q)}</span>
@@ -259,7 +287,7 @@ function viewSearch() {
              enterkeyhint="search" aria-label="Kelime ara"
              placeholder="${esc(dirLabel)} ara"
              value="${esc(q)}">
-      ${q ? `<span class="count">${S.results.length} sonuç</span>` : ''}
+      ${q ? `<span class="count">${shownResults.length} sonuç</span>` : ''}
       <button class="ibtn" data-act="clear" aria-label="Aramayı temizle"
               style="${q ? '' : 'visibility:hidden'}">${icon('close', { size: 17 })}</button>
     </div>`;
@@ -308,7 +336,17 @@ function viewSearch() {
       <div class="hero-rest">${body}</div>`;
   }
 
-  return `${field}${body}`;
+  const filterBar = q ? `
+    <div class="filterbar" role="tablist" aria-label="Sonuç filtresi">
+      ${[
+        ['all', 'Tümü'],
+        ['phrase', 'Deyim / Phrasal'],
+        ['colloquial', 'Günlük / Argo'],
+        ['tech', 'Alan Terimleri'],
+      ].map(([k, lbl]) => `<button class="fbtn" role="tab" aria-selected="${S.filter === k}" data-act="filter" data-val="${k}">${lbl}</button>`).join('')}
+    </div>` : '';
+
+  return `${field}${filterBar}${body}`;
 }
 
 function viewEntry() {
@@ -530,6 +568,10 @@ function viewEntry() {
           </div>
         </div>
         <div class="entry-actions">
+          <button class="ibtn" data-act="copy" data-word="${esc(e.w)}"
+                  aria-label="Kelime ve karşılıkları kopyala" title="Kopyala">
+            ${icon(S.copied ? 'check' : 'copy', { size: 18 })}
+          </button>
           <button class="ibtn" data-act="fav" data-word="${esc(e.w)}"
                   aria-pressed="${fav}" aria-label="${fav ? 'Favoriden çıkar' : 'Favoriye ekle'}">
             ${icon(fav ? 'bookmarkFilled' : 'bookmark', { size: 18 })}
@@ -586,7 +628,8 @@ function viewFavorites() {
       <input id="fq" type="search" autocomplete="off" spellcheck="false"
              aria-label="Favorilerde ara" placeholder="Favorilerde ara"
              value="${esc(q)}">
-      ${S.favorites.length ? `<span class="count">${S.favorites.length} kelime</span>` : ''}
+      ${S.favorites.length ? `<span class="count">${S.favorites.length} kelime</span>
+        <button class="ibtn" data-act="exportfav" aria-label="Favorileri CSV olarak indir" title="CSV indir">${icon('download', { size: 17 })}</button>` : ''}
     </div>
     ${body}`;
 }
@@ -610,6 +653,13 @@ function viewSettings() {
         <div class="set-row">
           <div class="info"><div class="lbl">Tema</div></div>
           <div class="ctl">${seg('theme', [['auto', 'Sistem'], ['light', 'Açık'], ['dark', 'Koyu']], S.theme)}</div>
+        </div>
+        <div class="set-row">
+          <div class="info">
+            <div class="lbl">Yazı yoğunluğu</div>
+            <div class="hint">Satır aralığı ve punto ölçeği</div>
+          </div>
+          <div class="ctl">${seg('density', [['compact', 'Kompakt'], ['normal', 'Normal'], ['large', 'Büyük']], S.density)}</div>
         </div>
       </div>
 
@@ -1192,6 +1242,7 @@ async function onClick(ev) {
     const { set, val } = t.dataset;
     if (set === 'theme') setTheme(val);
     if (set === 'direction') setDirection(val);
+    if (set === 'density') { S.density = val; applyDensity(); render(); }
     return;
   }
 
@@ -1264,6 +1315,56 @@ async function onClick(ev) {
     case 'random': {
       const w = search.random ? search.random() : null;
       if (w) go(`#/w/${encodeURIComponent(w)}`);
+      break;
+    }
+
+    case 'random-phrase': {
+      const rows = await dict.loadIndex(S.direction).catch(() => []);
+      const pool = rows.filter((r) => r.pos === 'phrase' || (r.w && r.w.includes(' ')));
+      const pick = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
+      if (pick) go(`#/w/${encodeURIComponent(pick.w)}`);
+      break;
+    }
+
+    case 'filter': {
+      S.filter = t.dataset.val || 'all';
+      S.cursor = -1;
+      render();
+      break;
+    }
+
+    case 'copy': {
+      const e = S.entry;
+      if (!e) break;
+      const trs = (e.s || []).flatMap((s) => s.tr || []).slice(0, 6);
+      const line = trs.length ? `${e.w} — ${trs.join(', ')}` : e.w;
+      try {
+        await navigator.clipboard.writeText(line);
+        S.copied = true;
+        render();
+        setTimeout(() => { if (S.copied) { S.copied = false; render(); } }, 1400);
+        toast(`"${e.w}" panoya kopyalandı.`, 'ok');
+      } catch {
+        toast('Panoya kopyalanamadı.');
+      }
+      break;
+    }
+
+    case 'exportfav': {
+      if (!S.favorites.length) break;
+      const csvEsc = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
+      const lines = ['kelime,yon,tur,karsiliklar', ...S.favorites.map((f) =>
+        [f.w, f.dir, f.pos || '', (f.tr || []).join('; ')].map(csvEsc).join(',')
+      )];
+      const blob = new Blob(['﻿' + lines.join('
+')], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'lumen-favoriler.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('Favoriler CSV olarak indirildi.', 'ok');
       break;
     }
 
@@ -1411,11 +1512,12 @@ function onKey(ev) {
   }
 
   if (S.route.name !== 'search') return;
-  if (!S.results.length) return;
+  const list = filteredResults();
+  if (!list.length) return;
 
   if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
     ev.preventDefault();
-    const n = S.results.length;
+    const n = list.length;
     S.cursor = ev.key === 'ArrowDown'
       ? (S.cursor + 1) % n
       : (S.cursor - 1 + n) % n;
@@ -1427,7 +1529,7 @@ function onKey(ev) {
 
   if (ev.key === 'Enter') {
     ev.preventDefault();
-    const pick = S.cursor >= 0 ? S.results[S.cursor] : S.results[0];
+    const pick = S.cursor >= 0 ? list[S.cursor] : list[0];
     if (pick) openEntry(pick.w);
   }
 }
@@ -1443,7 +1545,18 @@ async function boot() {
   S.theme = s.theme;
   S.direction = s.direction;
   S.recent = s.recent || [];
+  try { S.density = localStorage.getItem('lumen.density') || 'normal'; } catch { S.density = 'normal'; }
   applyTheme();
+  applyDensity();
+
+  app.addEventListener('dblclick', (ev) => {
+    if (S.route.name !== 'entry') return;
+    if (!ev.target.closest('.c-src, .ety')) return;
+    const word = String(window.getSelection?.()?.toString() || '').trim().replace(/^[^a-zA-ZçğıöşüÇĞİÖŞÜ]+|[^a-zA-ZçğıöşüÇĞİÖŞÜ]+$/g, '');
+    if (word && word.length >= 2 && !word.includes(' ')) {
+      go(`#/w/${encodeURIComponent(word)}`);
+    }
+  });
 
   app.addEventListener('click', on);
   app.addEventListener('input', onInput);

@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <sub>44.763 İngilizce · 34.734 Türkçe madde · 55 MB veri · sıfır bağımlılık</sub>
+  <sub>182.703 İngilizce · 73.517 Türkçe madde · 55 MB veri · sıfır bağımlılık</sub>
 </p>
 
 - **Ara → bul → oku → kapat.** Oyunlaştırma yok; streak, XP, seviye, rozet yok.

@@ -43,6 +43,7 @@ jobs:
           node-version: '22'
 
       - name: İkinci katmanı üret (FreeDict eng-tur, GPL)
+        if: github.event_name == 'workflow_dispatch'
         id: freedict
         continue-on-error: true
         run: |
@@ -51,6 +52,7 @@ jobs:
         timeout-minutes: 10
 
       - name: Veriyi yeniden üret
+        if: github.event_name == 'workflow_dispatch'
         id: dict
         continue-on-error: true
         run: |
@@ -63,6 +65,7 @@ jobs:
       # yayında kaybolur — kaynakta karşılığı olmayan kelimeler oldukları için
       # Kaikki'den geri gelmezler.
       - name: Elle yazılan maddeleri uygula
+        if: github.event_name == 'workflow_dispatch'
         id: batches
         continue-on-error: true
         run: node tools/apply-batches.mjs
