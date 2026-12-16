@@ -1356,8 +1356,7 @@ async function onClick(ev) {
       const lines = ['kelime,yon,tur,karsiliklar', ...S.favorites.map((f) =>
         [f.w, f.dir, f.pos || '', (f.tr || []).join('; ')].map(csvEsc).join(',')
       )];
-      const blob = new Blob(['﻿' + lines.join('
-')], { type: 'text/csv;charset=utf-8' });
+      const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
