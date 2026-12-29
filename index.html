@@ -2,103 +2,85 @@
 <html lang="tr" data-theme="dark">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 
 <title>Lumen — Türkçe İngilizce sözlük</title>
-<meta name="description" content="İki yönlü Türkçe–İngilizce sözlük. Çevrimdışı çalışır, hesap istemez, veri cihazda kalır.">
+<meta name="description" content="Retro görünümlü, iki yönlü Türkçe–İngilizce sözlük. Eski cihazlarda ve modern tarayıcılarda çalışır; hesap istemez, veri cihazda kalır.">
 
-<meta name="theme-color" content="#101010">
-<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#06110a">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Lumen">
 
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
 
-<!--
-  Yazı tipleri:
-    Bricolage Grotesque  kelime başlığı, marka ve örnek cümleler (görsel aile)
-    Instrument Sans      arayüz ve tanımlar
-    STIX Two Text        yalnızca fonetik (IPA)
+<!-- Yazı tipi sunucudan gelmez: eski cihazlarda da anında açılsın diye
+     sistemin kendi monospace yazı tipi kullanılır (Courier New). -->
 
-  Bricolage Grotesque üç eksenli değişken bir aile: opsz 12–96, wdth 75–100,
-  wght 200–800. `opsz` ekseni sayesinde 40px'lik bir madde başlığı ile 13px'lik
-  bir etiket aynı aileden geldiği hâlde farklı çizilir — bu yüzden başlıklarda
-  ayrı bir punto ayarı gerekmiyor.
-
-  Ailenin İTALİĞİ YOK. Italic istenen yerlerde tarayıcı eğikleştirme (faux
-  italic) uygular ve bu, harfleri biçimsiz gösterir; bu yüzden eski tasarımdaki
-  üç italik kuralı kaldırıldı, ayrım ağırlık ve renkle yapılıyor.
-
-  IPA için ayrı bir aile kullanılmasının nedeni: Bricolage Grotesque ve
-  Instrument Sans, IPA karakterlerinin yalnızca küçük bir bölümünü içeriyor
-  (ɪ ɔ ː ɹ ʃ ˈ yok). Bunlar başka bir fonttan tamamlanınca fonetik karışık
-  görünür. STIX Two Text bilimsel yayıncılık için tasarlandı ve IPA kapsaması
-  tam. Doğrulama: tools/check-fonts.py
--->
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,200..800&family=Instrument+Sans:wght@400..700&family=STIX+Two+Text:ital,wght@0,400..700;1,400..700&display=swap">
-
-<link rel="stylesheet" href="./css/stage.css">
+<link rel="stylesheet" href="./css/retro.css">
 
 <script>
-  /* Tema, ilk boyamadan önce uygulanır — karanlık/açık geçişinde titreme olmasın.
-     Ayarlar IndexedDB'de tutulur ve orası senkron okunamaz; bu yüzden son bilinen
-     tema localStorage'a da yazılır (yalnızca bu iş için). */
+  /* Tema, ilk boyamadan önce uygulanır — titreme olmasın.
+     Ayarlar localStorage'da; eski tarayıcıda localStorage yoksa koyu tema. */
   (function () {
     try {
-      var saved = localStorage.getItem('lumen.theme') || 'auto';
-      var dark = saved === 'dark' ||
-        (saved === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    } catch (e) { /* yok say */ }
+      var saved = localStorage.getItem('lumen.theme');
+      if (saved !== 'light' && saved !== 'auto') saved = 'dark';
+      var dark = saved === 'dark' || (saved === 'auto' && window.matchMedia &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    } catch (e) { /* koyu tema varsayılan */ }
   })();
 </script>
 </head>
 <body>
 
-<div class="app">
-  <!-- Kabuk app.js tarafından çizilir -->
+<div class="app" id="app">
+  <noscript>
+    <div class="notice" style="margin-top:20px">
+      <div class="t"><b>JavaScript kapalı</b>
+      Lumen arama ve sözlük işlemlerini tarayıcıda yapar. Devam etmek için
+      JavaScript'i açman gerekiyor.</div>
+    </div>
+  </noscript>
 </div>
 
-<noscript>
-  <div class="app">
-    <div class="notice" style="margin-top:40px">
-      <div class="t">
-        <b>JavaScript kapalı</b>
-        Lumen arama ve sözlük işlemlerini tarayıcıda yapar. Devam etmek için
-        JavaScript'i açman gerekiyor.
-      </div>
-    </div>
-  </div>
-</noscript>
+<!--
+  Klasik betikler (type="module" DEĞİL): eski tarayıcılar ES modüllerini
+  tanımaz. Sıra önemli: önce arama/depolama/veri/ses katmanları, sonra app.js.
+-->
+<script src="./js/search.js"></script>
+<script src="./js/store.js"></script>
+<script src="./js/dict.js"></script>
+<script src="./js/speech.js"></script>
+<script src="./js/app.js"></script>
 
 <script>
 /*
- * Güncelleme denetimi — bilerek app.js'te DEĞİL, burada.
- *
- * Kabuk dosyaları (app.js dahil) stale-while-revalidate ile servis ediliyor:
- * güncellemeden sonraki ilk yüklemede hâlâ eski app.js çalışır. Bu satırlar ise
- * her gezinmede ağdan gelen index.html ile birlikte gelir, yani her zaman
- * günceldir. Yeni service worker devreye girdiğinde sayfa bir kez yenilenir;
- * kullanıcının elle yenilemesi gerekmez.
+ * Service worker — yalnızca destekleyen tarayıcılarda (modern cihaz).
+ * Eski cihazda bu blok hiç çalışmaz; uygulama çevrimiçi çalışır.
+ * Güncelleme sonrası yenileme burada yapılır, çünkü app.js önbellekten eski
+ * sürümüyle gelebilir; index.html ise her gezinmede ağdan gelir.
  */
 (function () {
-  if (!('serviceWorker' in navigator)) return;
+  if (!navigator.serviceWorker || !navigator.serviceWorker.addEventListener) return;
   var hadController = !!navigator.serviceWorker.controller;
   var done = false;
   navigator.serviceWorker.addEventListener('controllerchange', function () {
-    if (!hadController || done) return;   // ilk kurulumda gereksiz yenileme olmasın
+    if (!hadController || done) return;
     done = true;
     location.reload();
   });
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('./sw.js').then(function (reg) {
+      if (reg.update) reg.update();
+    })['catch'](function () {});
+  });
 })();
 </script>
-
-<script type="module" src="./js/app.js"></script>
 </body>
 </html>

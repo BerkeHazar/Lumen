@@ -1,7 +1,7 @@
 {
   "name": "Lumen — Türkçe İngilizce sözlük",
   "short_name": "Lumen",
-  "description": "İki yönlü Türkçe–İngilizce sözlük. Çevrimdışı çalışır, hesap istemez, veri cihazda kalır.",
+  "description": "Retro görünümlü iki yönlü Türkçe–İngilizce sözlük. Eski cihazlarda da açılır; hesap istemez, veri cihazda kalır.",
   "lang": "tr",
   "dir": "ltr",
   "start_url": "./",
@@ -10,8 +10,8 @@
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
-  "theme_color": "#101010",
-  "background_color": "#101010",
+  "theme_color": "#06110a",
+  "background_color": "#06110a",
   "categories": ["education", "reference", "productivity"],
   "icons": [
     {

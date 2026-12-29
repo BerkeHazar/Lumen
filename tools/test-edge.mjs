@@ -197,14 +197,9 @@ check('arama alanında Backspace gezinmiyor', await page.locator('#q').count() =
 
 /* ===================================== 4. geçmişi tümden temizleme ======= */
 console.log('\n4. geçmişi tümden temizleme');
-await page.evaluate(() => new Promise((res) => {
-  const req = indexedDB.open('lumen-settings');
-  req.onsuccess = () => {
-    const tx = req.result.transaction('kv', 'readwrite');
-    tx.objectStore('kv').put(['water', 'book', 'mature'], 'recent');
-    tx.oncomplete = () => res();
-  };
-}));
+await page.evaluate(() => {
+  localStorage.setItem('lumen.recent', JSON.stringify(['water', 'book', 'mature']));
+});
 await reload();
 const seeded = await page.locator('.recent').count();
 check('geçmiş tohumlandı', seeded === 3, `${seeded} satır`);

@@ -1,8 +1,10 @@
 /**
- * app.js — Lumen'ın çekirdeği: yönlendirme, görünümler, olaylar.
+ * app.js — Lumen'ın çekirdeği (retro sürüm, ES5)
  *
- * Arama bir komut paleti değil, her zaman ekranda duran bir alandır.
- * Sözlükte iş "yaz ve oku"dur; palet akışı araya iki adım daha koyar.
+ * Eski cihazlarda çalışması için:
+ *   - modül yok, async/await yok, Promise yok, fetch yok, optional chaining yok
+ *   - IndexedDB yok: ayarlar, favoriler ve geçmiş localStorage'da
+ *   - service worker isteğe bağlı: yoksa uygulama çevrimiçi çalışır
  *
  * Yönlendirme: hash tabanlı.
  *   #/                 arama
@@ -10,1526 +12,1240 @@
  *   #/favorites        favoriler
  *   #/settings         ayarlar
  */
+(function () {
+  'use strict';
 
-import { icon, equalizer, logoMark } from './icons.js';
-import * as store from './store.js';
-import * as dict from './dict.js';
-import * as search from './search.js';
-import * as speech from './speech.js';
+  var L = window.LumenDict;
+  var Q = window.LumenSearch;
+  var St = window.LumenStore;
+  var Sp = window.LumenSpeech;
 
-/* ------------------------------------------------------------------ durum */
+  /* ------------------------------------------------------------------ durum */
 
-const S = {
-  route: { name: 'search', word: null },
-  direction: 'en-tr',
-  theme: 'auto',
-  query: '',
-  results: [],
-  cursor: -1,
-  entry: null,
-  loading: false,
-  favorites: [],
-  favoritesQuery: '',
-  recent: [],          // son aranan kelimeler (en yeni başta, en fazla 8)
-  notice: null,
-  speaking: null,      // şu an seslendirilen kelime
-  sayStage: null,      // 'loading' | 'playing' | 'fallback'
-  hero: true,          // giriş ekranı: logo + isim + çubuk ortada mı
-  counts: null,        // manifest'ten gelen madde sayıları { 'en-tr', 'tr-en' }
-};
-
-/**
- * Madde sayıları: iki yönün toplamı ve yön bazlı dökümü.
- *
- * Manifest okunamadıysa (çevrimdışı ilk açılış) o anki dizinin uzunluğuna
- * düşer — ekranda sayı hiç kaybolmasın, yalnızca toplam yerine tek yön yazar.
- */
-function counts() {
-  const c = S.counts;
-  if (c && (c['en-tr'] || c['tr-en'])) {
-    return { total: c['en-tr'] + c['tr-en'], en: c['en-tr'], tr: c['tr-en'], exact: true };
-  }
-  const n = search.size ? search.size() : 0;
-  return {
-    total: n,
-    en: S.direction === 'en-tr' ? n : 0,
-    tr: S.direction === 'tr-en' ? n : 0,
-    exact: false,
+  var S = {
+    route: { name: 'search', word: null },
+    direction: 'en-tr',
+    theme: 'dark',
+    query: '',
+    results: [],
+    cursor: -1,
+    entry: null,
+    loading: false,
+    favorites: [],
+    favoritesQuery: '',
+    recent: [],
+    speaking: null,
+    sayStage: null,
+    counts: null,
+    indexReadyDir: null,
+    focusAfterRoute: false
   };
-}
 
-/* ---------------------------------------------------------------- yardımcı */
+  /* ---------------------------------------------------------------- yardımcı */
 
-/** Sekme başlığı. Madde açıkken kelime adıyla değiştirilir, dönüşte geri gelir. */
-const TITLE = 'Lumen — Türkçe İngilizce sözlük';
+  var TITLE = 'Lumen — Türkçe İngilizce sözlük';
 
-/** HTML kaçışı. Sözlük verisi dış kaynaktan gelir; kaçış zorunlu. */
-function esc(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
+  function $(id) { return document.getElementById(id); }
 
-/**
- * Arama sonucunda eşleşen parçayı işaretler.
- *
- * DİKKAT — burada bir tuzak var: eşleşme indeksi HAM kelime üzerinde
- * hesaplanır, ama dilimleme KAÇIRILMIŞ dize üzerinde yapılırsa indeksler
- * kayar. esc() tek karakteri birden fazla karaktere çevirebilir
- * (' → &#39;, & → &amp;). Ölçülen sonuç: "Alzheimer's disease" içinde
- * "disease" arandığında ekranda "Alzheimer9;s disease" görünüyordu; yani
- * hem vurgu yanlış yere düşüyor hem HTML bozuluyordu. Sözlükte bu
- * karakterleri taşıyan 342 İngilizce + 122 Türkçe madde başı var.
- *
- * Doğrusu: indekse göre HAM dizeyi dilimle, kaçışı her parçaya ayrı uygula.
- */
-function mark(word, query) {
-  const raw = String(word == null ? '' : word);
-  const q = String(query || '').trim();
-  if (!q) return esc(raw);
+  function trim(s) { return String(s == null ? '' : s).replace(/^\s+|\s+$/g, ''); }
 
-  const fw = search.fold(raw);
-  const fq = search.fold(q);
-  const i = fw.indexOf(fq);
+  function trLower(s) {
+    return String(s == null ? '' : s).replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase();
+  }
 
-  // Katlama uzunluğu korumuyorsa indeks birebir değildir; vurgu yapma.
-  // (Beklenmeyen bir durum ama sessizce yanlış vurgu üretmektense hiç üretmemek iyi.)
-  if (i < 0 || fw.length !== raw.length || fq.length !== q.length) return esc(raw);
+  /** HTML kaçışı. Sözlük verisi dış kaynaktan gelir; kaçış zorunlu. */
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
 
-  return esc(raw.slice(0, i))
-    + `<mark>${esc(raw.slice(i, i + q.length))}</mark>`
-    + esc(raw.slice(i + q.length));
-}
+  /** 44763 -> "44.763" (tr-TR binlik ayracı, yerel ayardan bağımsız). */
+  function formatNum(n) {
+    var s = String(Math.round(Number(n) || 0));
+    var out = '';
+    var c = 0;
+    for (var i = s.length - 1; i >= 0; i--) {
+      out = s.charAt(i) + out;
+      c++;
+      if (c % 3 === 0 && i > 0) out = '.' + out;
+    }
+    return out;
+  }
 
-const POS_TR = {
-  noun: 'isim', verb: 'fiil', adj: 'sıfat', adv: 'zarf', prep: 'edat',
-  conj: 'bağlaç', pron: 'zamir', interj: 'ünlem', num: 'sayı', det: 'belirteç',
-  particle: 'ilgeç', phrase: 'deyim', abbrev: 'kısaltma', name: 'özel ad', prop: 'özel ad',
-};
-const posTr = (p) => POS_TR[String(p || '').toLowerCase()] || p || '';
+  function canMatchMedia() {
+    return typeof window.matchMedia === 'function';
+  }
 
-/**
- * Bulunamayan kelime için dış sözlük bağlantıları.
- *
- * Sözlüğün sınırı kaynağıdır: Wiktionary'nin İngilizce maddelerinde Türkçe
- * çeviri çoğu zaman yoktur (`extreme`, `extravagant`, `explicit`). Bu kelimeler
- * uydurulamaz, ama kullanıcıyı boş ekranda bırakmak da doğru değil.
- */
-function outsideLinks(word, dir) {
-  const lang = dir === 'en-tr' ? 'en' : 'tr';
-  const tureng = dir === 'en-tr'
-    ? `https://tureng.com/tr/turkce-ingilizce/${encodeURIComponent(word)}`
-    : `https://tureng.com/tr/ingilizce-turkce/${encodeURIComponent(word)}`;
-  return `<p class="outside">
-    <a class="textbtn" href="${esc(speech.externalUrl(word, lang))}"
-       target="_blank" rel="noopener">Wiktionary'de aç</a>
-    <a class="textbtn" href="${esc(tureng)}"
-       target="_blank" rel="noopener">Tureng'de ara</a>
-  </p>`;
-}
+  function isCoarse() {
+    if (!canMatchMedia()) return false;
+    try { return window.matchMedia('(pointer: coarse)').matches; } catch (e) { return false; }
+  }
 
-/* -------------------------------------------------------------------- tema */
+  var POS_TR = {
+    noun: 'isim', verb: 'fiil', adj: 'sıfat', adv: 'zarf', prep: 'edat',
+    conj: 'bağlaç', pron: 'zamir', interj: 'ünlem', num: 'sayı', det: 'belirteç',
+    particle: 'ilgeç', phrase: 'deyim', abbrev: 'kısaltma', name: 'özel ad',
+    prop: 'özel ad', suffix: 'ek', prefix: 'ön ek', symbol: 'simge', letter: 'harf'
+  };
+  function posTr(p) {
+    var k = String(p || '').toLowerCase();
+    return POS_TR[k] || p || '';
+  }
 
-function applyTheme() {
-  const t = S.theme === 'auto'
-    ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-    : S.theme;
-  document.documentElement.dataset.theme = t;
-  document.querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', t === 'dark' ? '#101010' : '#FBFBF9');
-  // index.html ilk boyamadan önce buradan okur (IndexedDB senkron okunamaz)
-  try { localStorage.setItem('lumen.theme', S.theme); } catch { /* yok say */ }
-}
+  /**
+   * Arama sonucunda eşleşen parçayı işaretler.
+   * İndeks HAM kelime üzerinde hesaplanır; kaçış her parçaya ayrı uygulanır
+   * (' → &#39; dönüşümü indeksleri kaydırmasın diye).
+   */
+  function mark(word, query) {
+    var raw = String(word == null ? '' : word);
+    var q = trim(query);
+    if (!q) return esc(raw);
+    var fw = Q.fold(raw);
+    var fq = Q.fold(q);
+    var i = fw.indexOf(fq);
+    if (i < 0 || fw.length !== raw.length || fq.length !== q.length) return esc(raw);
+    return esc(raw.slice(0, i))
+      + '<mark>' + esc(raw.slice(i, i + q.length)) + '</mark>'
+      + esc(raw.slice(i + q.length));
+  }
 
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-  if (S.theme === 'auto') applyTheme();
-});
+  function outsideLinks(word, dir) {
+    var lang = dir === 'en-tr' ? 'en' : 'tr';
+    var tureng = dir === 'en-tr'
+      ? 'https://tureng.com/tr/turkce-ingilizce/' + encodeURIComponent(word)
+      : 'https://tureng.com/tr/ingilizce-turkce/' + encodeURIComponent(word);
+    return '<p class="outside">'
+      + '<a class="textbtn" href="' + esc(Sp.externalUrl(word, lang)) + '" target="_blank" rel="noopener">Wiktionary\'de aç</a> '
+      + '<a class="textbtn" href="' + esc(tureng) + '" target="_blank" rel="noopener">Tureng\'de ara</a>'
+      + '</p>';
+  }
 
-/* ------------------------------------------------------------------ bildirim */
+  function counts() {
+    var c = S.counts;
+    if (c && (c['en-tr'] || c['tr-en'])) {
+      return { total: c['en-tr'] + c['tr-en'], en: c['en-tr'], tr: c['tr-en'] };
+    }
+    var n = Q.size ? Q.size() : 0;
+    return {
+      total: n,
+      en: S.direction === 'en-tr' ? n : 0,
+      tr: S.direction === 'tr-en' ? n : 0
+    };
+  }
 
-let toastTimer = null;
+  /* -------------------------------------------------------------------- tema */
 
-function toast(text, kind = 'error', word = null) {
-  const host = document.getElementById('toast');
-  if (!host) return;
-  const retry = kind === 'error' && word
-    ? `<div class="acts">
-         <button class="textbtn" data-act="retry" data-word="${esc(word)}">Tekrar dene</button>
-         <a class="textbtn" href="${esc(speech.externalUrl(word, S.direction === 'tr-en' ? 'tr' : 'en'))}"
-            target="_blank" rel="noopener">Harici sözlükte aç</a>
-       </div>`
-    : '';
-  host.innerHTML = `
-    <div class="notice ${kind === 'error' ? 'error' : ''}" role="alert">
-      ${icon(kind === 'error' ? 'alert' : 'speaker', { size: 18 })}
-      <div class="t">${esc(text)}${retry}</div>
-    </div>`;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { host.innerHTML = ''; }, 8000);
-}
+  function applyTheme() {
+    var t = S.theme === 'auto'
+      ? ((canMatchMedia() && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light')
+      : S.theme;
+    document.documentElement.setAttribute('data-theme', t);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', t === 'dark' ? '#06110a' : '#efe6cf');
+    // index.html ilk boyamadan önce buradan okur
+    try { window.localStorage.setItem('lumen.theme', S.theme); } catch (e) { /* yok say */ }
+  }
 
-function clearToast() {
-  const host = document.getElementById('toast');
-  if (host) host.innerHTML = '';
-  clearTimeout(toastTimer);
-}
+  function watchSystemTheme() {
+    if (!canMatchMedia()) return;
+    try {
+      var mq = window.matchMedia('(prefers-color-scheme: dark)');
+      var onChange = function () { if (S.theme === 'auto') applyTheme(); };
+      if (mq.addEventListener) mq.addEventListener('change', onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    } catch (e) { /* yok say */ }
+  }
 
-/* --------------------------------------------------------------- görünümler */
+  /* ------------------------------------------------------------------ bildirim */
 
-function viewSearch() {
-  const q = S.query;
-  const dirLabel = S.direction === 'en-tr' ? 'İngilizce' : 'Türkçe';
+  var toastTimer = null;
 
-  let body = '';
-
-  if (S.loading) {
-    body = `<div class="sk" aria-hidden="true">
-      <div class="ln"></div><div class="ln"></div><div class="ln"></div><div class="ln"></div>
-    </div>`;
-  } else if (!q) {
-    const recent = S.recent || [];
-    // Dizin uzunluğu: rastgele seçim buradan yapılır, hazır değilse düğme gizlenir.
-    const n = search.size ? search.size() : 0;
-    const c = counts();
-    const randomBtn = n
-      ? `<button class="textbtn" data-act="random">Rastgele bir kelime <span aria-hidden="true">→</span></button>`
+  function toast(text, kind, word) {
+    var host = $('toast');
+    if (!host) return;
+    var retry = kind === 'error' && word
+      ? '<div class="acts">'
+        + '<button class="textbtn" data-act="retry" data-word="' + esc(word) + '">Tekrar dene</button> '
+        + '<a class="textbtn" href="' + esc(Sp.externalUrl(word, S.direction === 'tr-en' ? 'tr' : 'en')) + '" target="_blank" rel="noopener">Harici sözlükte aç</a>'
+        + '</div>'
       : '';
+    host.innerHTML = '<div class="notice' + (kind === 'error' ? ' error' : '') + '" role="alert">'
+      + '<div class="t">' + esc(text) + retry + '</div></div>';
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { host.innerHTML = ''; }, 8000);
+  }
 
+  function clearToast() {
+    var host = $('toast');
+    if (host) host.innerHTML = '';
+    if (toastTimer) clearTimeout(toastTimer);
+  }
+
+  /* --------------------------------------------------------------- görünümler */
+
+  function fieldHtml() {
+    var dirLabel = S.direction === 'en-tr' ? 'İngilizce' : 'Türkçe';
+    return '<table class="field"><tr>'
+      + '<td class="fl" aria-hidden="true">ARA&gt;</td>'
+      + '<td class="fi"><input id="q" name="q" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="Kelime ara" placeholder="' + esc(dirLabel) + ' ara" value="' + esc(S.query) + '"></td>'
+      + '<td class="fx"><button class="ibtn clr" data-act="clear" title="Aramayı temizle" aria-label="Aramayı temizle"' + (S.query ? '' : ' style="visibility:hidden"') + '>X</button></td>'
+      + '</tr></table>';
+  }
+
+  function homeBlock() {
+    var c = counts();
+    var recent = S.recent || [];
+    var n = Q.size ? Q.size() : 0;
+    var html = '<div class="home">';
+    html += '<pre class="boot">'
+      + '+--------------------------------+\n'
+      + '|  LUMEN SOZLUK TERMINALI  v2.0  |\n'
+      + '|  EN&gt;TR / TR&gt;EN  cevrimdisi dostu |\n'
+      + '+--------------------------------+'
+      + '</pre>';
+    if (c.total) {
+      var parts = [];
+      if (c.en) parts.push(formatNum(c.en) + ' EN &gt; TR');
+      if (c.tr) parts.push(formatNum(c.tr) + ' TR &gt; EN');
+      html += '<h3 class="home-count">' + formatNum(c.total) + '</h3>'
+        + '<p class="home-sub">' + parts.join(' &middot; ') + '</p>';
+    }
+    if (n) {
+      html += '<p class="home-random"><button class="textbtn" data-act="random">[ RASTGELE KELİME &gt; ]</button></p>';
+    }
     if (recent.length) {
-      // Silme düğmesi açma düğmesinin İÇİNE konamaz (iç içe button geçersiz HTML),
-      // bu yüzden satır iki kardeş düğmeden oluşur.
-      body = `<ul class="results">
-          ${recent.map((w) => `
-            <li class="recent">
-              <button class="result" data-open="${esc(w)}">
-                ${icon('clock', { size: 17 })}
-                <span class="w">${esc(w)}</span>
-              </button>
-              <button class="recent-del" data-act="delrecent" data-word="${esc(w)}"
-                      aria-label="${esc(w)} kelimesini geçmişten sil"
-                      title="Geçmişten sil">
-                ${icon('close', { size: 16 })}
-              </button>
-            </li>`).join('')}
-        </ul>
-        ${randomBtn ? `<div class="home-more">${randomBtn}</div>` : ''}`;
-    } else {
-      /*
-       * İlk açılış.
-       *
-       * Önceden burada "İngilizce sözlük hazır" yazıyordu — bir durum bildirimi.
-       * Kullanıcıya ne bulacağını söylemiyor, boş ekranı da doldurmuyordu.
-       * Yerine sözlüğün ölçeği (madde sayısı) ve tek bir çıkış yolu kondu:
-       * rastgele kelime. Sayı, madde başlıklarıyla aynı serif ailede ve büyük —
-       * ana ekranın "kelimesi" o.
-       */
-      body = `<div class="home">
-          ${c.total ? `<h3 class="home-count">${c.total.toLocaleString('tr-TR')}</h3>
-                 <p class="home-sub">${[
-                   c.en ? `${c.en.toLocaleString('tr-TR')} EN → TR` : '',
-                   c.tr ? `${c.tr.toLocaleString('tr-TR')} TR → EN` : '',
-                 ].filter(Boolean).join(' · ')} · çevrimdışı çalışır</p>` : ''}
-          ${randomBtn ? `<div class="home-random">${randomBtn}</div>` : ''}
-        </div>`;
-    }
-  } else if (!S.results.length) {
-    body = `<div class="empty">
-      ${icon('search', { size: 34 })}
-      <h3>Sonuç yok</h3>
-      <p>"${esc(q)}" için ${esc(dirLabel.toLocaleLowerCase('tr'))} sözlükte karşılık bulunamadı.</p>
-      ${outsideLinks(q, S.direction)}
-    </div>
-    <div id="suggest"></div>`;
-  } else {
-    body = `<ul class="results" role="listbox" aria-label="Arama sonuçları">
-      ${S.results.map((r, i) => `
-        <li><button class="result" role="option" aria-selected="${i === S.cursor}"
-              data-open="${esc(r.w)}" data-idx="${i}">
-          <span class="w">${mark(r.w, q)}</span>
-          <span class="pos">${esc(posTr(r.pos))}</span>
-          <span class="tr">${esc(r.tr)}</span>
-        </button></li>`).join('')}
-    </ul>`;
-  }
-
-  const field = `
-    <div class="field">
-      ${icon('search', { size: 21 })}
-      <input id="q" type="search" autocomplete="off" autocapitalize="off" spellcheck="false"
-             enterkeyhint="search" aria-label="Kelime ara"
-             placeholder="${esc(dirLabel)} ara"
-             value="${esc(q)}">
-      ${q ? `<span class="count">${S.results.length} sonuç</span>` : ''}
-      <button class="ibtn" data-act="clear" aria-label="Aramayı temizle"
-              style="${q ? '' : 'visibility:hidden'}">${icon('close', { size: 17 })}</button>
-    </div>`;
-
-  /*
-   * GİRİŞ EKRANI (hero)
-   *
-   * İlk açılışta sayfa boş: ortada logo, "Lumen" ve arama çubuğu duruyor.
-   * Çubuğa dokunulunca (ya da Esc) blok yukarı süzülür, logo söner ve üst
-   * çubuktaki küçük marka yerini alır. Amaç ilk ekranı bir "kapak" gibi
-   * kullanmak: sözlükte ilk yapılacak tek şey var, o da aramak.
-   *
-   * Yalnızca GERÇEKTEN ilk ekranda görünür — geçmiş araması olan kullanıcıya
-   * her açılışta kapak göstermek, listeden önce bir tıklama daha istemek olur.
-   */
-  const firstScreen = !q && !S.loading && !(S.recent || []).length;
-
-  /*
-   * Kapak, açık/kapalı diye iki AYRI DOM olarak çizilmiyor: boş arama ekranında
-   * sarmalayıcı her zaman duruyor, durumu `.is-open` sınıfı belirliyor.
-   *
-   * Neden: önceki sürümde kapanış sınıfla (animasyonlu), açılış ise yeniden
-   * çizimle (anında) yapılıyordu. Arama alanından boşluğa basınca ekran bir
-   * karede düz düzene atlıyordu. Tek DOM + tek sınıf olunca iki yön de aynı
-   * geçişi kullanıyor.
-   */
-  if (firstScreen) {
-    const c = counts();
-    const flipLabel = S.direction === 'en-tr' ? 'İngilizce → Türkçe' : 'Türkçe → İngilizce';
-    return `
-      <div class="hero${S.hero ? ' is-open' : ''}" data-hero>
-        <div class="hero-brand" data-act="heroclose"${S.hero ? '' : ' aria-hidden="true"'}>
-          <span class="hero-lockup">
-            <span class="hero-mark">${logoMark({ size: 54 })}</span>
-            <span class="hero-word">Lumen</span>
-          </span>
-          <p class="hero-sub">
-            <button class="hero-dir" data-act="flip" title="Arama yönünü değiştir">
-              ${flipLabel} <span class="hero-dir-swap">⇄</span>
-            </button>
-            ${c.total ? `<span class="hero-sep">·</span><span>${c.total.toLocaleString('tr-TR')} madde</span>` : ''}
-          </p>
-        </div>
-        ${field}
-      </div>
-      <div class="hero-rest">${body}</div>`;
-  }
-
-  return `${field}${body}`;
-}
-
-function viewEntry() {
-  const e = S.entry;
-
-  if (S.loading) {
-    return `<div class="sk" aria-hidden="true">
-      <div class="ln"></div><div class="ln"></div><div class="ln"></div><div class="ln"></div>
-    </div>`;
-  }
-
-  if (!e) {
-    return `<div class="empty">
-      ${icon('search', { size: 34 })}
-      <h3>Kelime bulunamadı</h3>
-      <p>Bu madde sözlükte yok. Yazımı kontrol edebilir ya da aramaya dönebilirsin.</p>
-      ${outsideLinks(S.route.word || '', S.direction)}
-    </div>`;
-  }
-
-  const enTr = S.direction === 'en-tr';
-  const fav = S.favorites.some((f) => f.w === e.w && f.dir === S.direction);
-  const busy = S.speaking === e.w;
-
-  /* başlık ve telaffuz */
-  const ipas = (e.ipa || []).filter((x) => x && x.v).map((x) => x.v);
-  const syl = (e.syl || []).join('·');
-  const hasAudio = (e.aud || []).length > 0 || speech.CAN_SPEAK;
-
-  const sayBtn = hasAudio ? `
-    <button class="say" data-act="say" data-word="${esc(e.w)}"
-            data-state="${busy ? (S.sayStage || 'loading') : 'idle'}"
-            aria-label="Telaffuz et">
-      ${busy && S.sayStage === 'playing'
-        ? equalizer({ size: 14 })
-        : icon('speaker', { size: 14 })}
-      <span>${busy && S.sayStage === 'playing' ? 'Çalıyor' : 'Dinle'}</span>
-    </button>` : '';
-
-  /*
-   * MADDE DÜZENİ — referans: yoğun sözlük düzeni.
-   *
-   * Eski düzen tek kolondu (720px) ve anlamlar 20px dolgulu satırlardı; uzun
-   * maddelerde ekran başına 3-4 anlam sığıyordu. Yeni düzen iki kolon:
-   *   sol  (≈2/3) : iki dilli anlam listesi — her satırda kaynak dil | hedef dil
-   *   sağ  (≈1/3) : kelimeye dair yan bilgi (heceleme, telaffuz, eş/zıt, köken)
-   * Anlam satırları 4px dolguya indi; aynı ekrana 12-15 anlam sığıyor.
-   *
-   * Kolon sırası YÖNE GÖRE değişir: kaynak dil her zaman solda durur. Böylece
-   * EN→TR'de İngilizce tanım solda, TR→EN'de Türkçe karşılık solda olur ve
-   * iki yön aynı ritimde okunur.
-   */
-  const srcLang = enTr ? 'İngilizce' : 'Türkçe';
-  const dstLang = enTr ? 'Türkçe' : 'İngilizce';
-  const dirLabel = `${srcLang} → ${dstLang}`;
-
-  /* ---- Türkçe karşılıklar (tek satırda bir anlam) ---- */
-
-  /*
-   * NEDEN AYRI PANEL: anlamların yalnızca %23,9'unda Türkçe karşılık var
-   * (144.125 anlamın 34.401'i). Anlam satırının yanına ikinci kolon koymak,
-   * maddelerin %76'sında boş bir kolon bırakıyordu — ölçüldü, ekranın yarısı
-   * boş görünüyordu. Referans sözlük de bu yüzden iki panel kullanıyor:
-   * önce karşılıklar, sonra tanımlar. Karşılığı olmayan anlam bu panelde
-   * hiç görünmez, tanım panelinde görünür.
-   *
-   * Anlam eşleşmesi korunur: her satır bir anlamın karşılıklarıdır ve
-   * tür etiketiyle (sıfat/fiil) işaretlenir.
-   */
-  const trRows = [];
-  const seenTr = new Set();
-  let trItemCount = 0;
-
-  for (const s of e.s || []) {
-    const list = (s.tr || []).map((t) => String(t).trim()).filter(Boolean);
-    if (!list.length) continue;
-    const fresh = list.filter((t) => !seenTr.has(t.toLowerCase()));
-    if (!fresh.length) continue;
-    fresh.forEach((t) => seenTr.add(t.toLowerCase()));
-    trItemCount += fresh.length;
-    trRows.push(`
-      <li class="row">
-        <span class="k">${esc(posTr(s.pos))}</span>
-        <span class="trs">${fresh
-          .map((t) => `<span class="tr">${esc(t)}</span>`)
-          .join('<span class="sep">·</span>')}</span>
-      </li>`);
-  }
-
-  /* İkinci kaynak (FreeDict): anlam etiketi yok, ayrı grup olarak eklenir. */
-  const wtrFresh = (e.wtr || [])
-    .map((t) => String(t).trim())
-    .filter((t) => t && !seenTr.has(t.toLowerCase()));
-
-  const trPanel = (trRows.length || wtrFresh.length) ? `
-    <section class="panel">
-      <h2 class="panel-h">
-        <span>${srcLang} <i>→</i> ${dstLang}</span>
-        <em>${trItemCount + wtrFresh.length} karşılık</em>
-      </h2>
-      ${trRows.length ? `<ol class="rows">${trRows.join('')}</ol>` : ''}
-      ${wtrFresh.length ? `
-        <div class="wtr-group">
-          <ol class="rows"><li class="row">
-            <span class="k">2. kaynak</span>
-            <span class="trs">${wtrFresh
-              .map((t) => `<span class="tr">${esc(t)}</span>`)
-              .join('<span class="sep">·</span>')}</span>
-          </li></ol>
-          ${trRows.length ? '<p class="srcnote">FreeDict kaynağından gelir; maddenin bütün anlamlarını kapsamayabilir.</p>' : ''}
-        </div>` : ''}
-    </section>` : '';
-
-  /* ---- tanımlar ---- */
-
-  const defRows = (e.s || []).map((s) => {
-    // EN→TR: tanım `def`. TR→EN: Türkçe tanım yok, İngilizce gloss `en` alanında.
-    const def = enTr ? (s.def || '') : ((s.en || [])[0] || '');
-    if (!def) return '';
-    const ex = (s.ex || [])[0];
-    return `
-      <li class="row">
-        <span class="k">${esc(posTr(s.pos))}</span>
-        <span class="c-src">
-          <span class="def">${esc(def)}</span>
-          ${ex ? `<span class="ex">${esc(ex)}</span>` : ''}
-        </span>
-      </li>`;
-  }).filter(Boolean).join('');
-
-  const defCount = (e.s || []).filter((s) => (enTr ? s.def : (s.en || [])[0])).length;
-
-  const defPanel = defRows ? `
-    <section class="panel">
-      <h2 class="panel-h">
-        <span>İngilizce tanımları</span>
-        <em>${defCount} anlam</em>
-      </h2>
-      <ol class="rows">${defRows}</ol>
-    </section>` : '';
-
-  /* ---- yan panel parçaları ---- */
-
-  /*
-   * İlişkili kelimeler virgülle ayrılmış satır içi bağlantılar olarak verilir
-   * (referans sözlükteki gibi). Etiketli kutu listesi, "water" gibi türevi bol
-   * maddelerde yan paneli içerikten uzun hâle getiriyordu; satır içi liste
-   * aynı bilgiyi üçte bir yükseklikte taşıyor.
-   *
-   * Madde başının kendisi listeden çıkarılır: kaynakta "book" maddesinin
-   * eş anlamlıları arasında "book" da var, ekranda "Eş anlamlılar: book"
-   * gibi bilgi taşımayan bir satır çıkıyordu.
-   */
-  const head = String(e.w || '').toLocaleLowerCase('tr');
-  const relWords = (list) => (list || [])
-    .filter((w) => w && String(w).toLocaleLowerCase('tr') !== head)
-    .filter((w, i, a) => a.findIndex((x) => String(x).toLocaleLowerCase('tr') === String(w).toLocaleLowerCase('tr')) === i);
-
-  const wlinks = (list) => {
-    const items = relWords(list);
-    return items.length
-      ? items.map((w, i) =>
-          `${i ? '<span class="cm">,</span>' : ''}<button class="wlink" data-open="${esc(w)}">${esc(w)}</button>`
-        ).join('')
-      : '';
-  };
-
-  const sidePanel = (title, body) => body
-    ? `<section class="sp"><h3>${title}</h3><div class="sp-b">${body}</div></section>`
-    : '';
-
-  const side = [
-    // Tek parçalı heceleme bilgi taşımaz ("water" → "water"); gizlenir.
-    sidePanel('Heceleme', (e.syl || []).length > 1 ? `<span class="mono">${esc(syl)}</span>` : ''),
-    sidePanel('Telaffuz', ipas.length
-      ? `<span class="ipa">${ipas.map((v) => `/${esc(v)}/`).join(' ')}</span>`
-      : ''),
-    sidePanel('Eş anlamlılar', wlinks(e.syn)),
-    sidePanel('Zıt anlamlılar', wlinks(e.ant)),
-    sidePanel('İlgili terimler', wlinks(e.rel)),
-    sidePanel('Türevler', wlinks(e.der)),
-  ].join('');
-
-  /*
-   * Etimoloji yan panelden ÇIKARILDI: maddenin en uzun metni ve en az acil
-   * bilgisi. Yan panelde kalınca iki kolonun boyu eşitlenmiyor, sağ taraf
-   * aşağı taşıyordu. Artık ızgaranın altında tam genişlikte duruyor.
-   */
-  const etyBlock = e.ety
-    ? `<section class="ety">
-         <h3>Etimoloji</h3>
-         <p>${esc(e.ety)}</p>
-       </section>`
-    : '';
-
-  /*
-   * Çekimli biçim uyarısı. Kullanıcı "books" aradığında "book" maddesi
-   * açılır; bunun söylenmesi gerekir, yoksa çekimli biçimin kendi maddesi
-   * varmış gibi görünür.
-   */
-  const stemNote = e.via === 'stem' && e.lemma
-    ? `<p class="stemnote">"${esc(S.route.word || '')}" çekimli biçim —
-         <b>${esc(e.lemma)}</b> maddesi gösteriliyor.</p>`
-    : '';
-
-  const body = trPanel + defPanel
-    || '<p class="none-pad">Bu madde için tanım yok.</p>';
-
-  return `
-    <div class="entry">
-      <div class="entry-head">
-        <div class="eh-l">
-          <h1>${esc(e.w)}</h1>
-          <div class="entry-meta">
-            <span class="dirchip">${dirLabel}</span>
-            ${ipas.length ? `<span class="ipa">/${esc(ipas[0])}/</span>` : ''}
-            ${syl ? `<span class="syl">${esc(syl)}</span>` : ''}
-            ${sayBtn}
-          </div>
-        </div>
-        <div class="entry-actions">
-          <button class="ibtn" data-act="fav" data-word="${esc(e.w)}"
-                  aria-pressed="${fav}" aria-label="${fav ? 'Favoriden çıkar' : 'Favoriye ekle'}">
-            ${icon(fav ? 'bookmarkFilled' : 'bookmark', { size: 18 })}
-          </button>
-        </div>
-      </div>
-      ${stemNote}
-
-      <div class="entry-grid">
-        <div class="col-main">${body}</div>
-        <aside class="col-side">${side}</aside>
-      </div>
-
-      ${etyBlock}
-
-      <p class="hintbar">
-        <span><kbd>Esc</kbd> aramaya dön</span>
-        <span><kbd>←</kbd> geri</span>
-      </p>
-    </div>`;
-}
-
-function viewFavorites() {
-  const q = S.favoritesQuery;
-  const list = q
-    ? S.favorites.filter((f) => search.fold(f.w).includes(search.fold(q)))
-    : S.favorites;
-
-  let body;
-  if (!S.favorites.length) {
-    body = `<div class="empty">
-      ${icon('bookmark', { size: 38 })}
-      <h3>Henüz favori yok</h3>
-      <p>Bir maddeyi açıp ayraç simgesine dokunduğunda buraya eklenir.</p>
-    </div>`;
-  } else if (!list.length) {
-    body = `<div class="empty">
-      ${icon('search', { size: 32 })}
-      <h3>Eşleşme yok</h3>
-      <p>Favorilerin içinde "${esc(q)}" bulunamadı.</p>
-    </div>`;
-  } else {
-    body = `<ul class="results">${list.map((f) => `
-      <li><button class="result" data-open="${esc(f.w)}" data-dir="${esc(f.dir)}">
-        <span class="w">${mark(f.w, q)}</span>
-        <span class="pos">${esc(posTr(f.pos))}</span>
-        <span class="tr">${esc((f.tr || []).slice(0, 3).join(', '))}</span>
-      </button></li>`).join('')}</ul>`;
-  }
-
-  return `
-    <div class="field">
-      ${icon('bookmark', { size: 20 })}
-      <input id="fq" type="search" autocomplete="off" spellcheck="false"
-             aria-label="Favorilerde ara" placeholder="Favorilerde ara"
-             value="${esc(q)}">
-      ${S.favorites.length ? `<span class="count">${S.favorites.length} kelime</span>` : ''}
-    </div>
-    ${body}`;
-}
-
-function viewSettings() {
-  const dirLabel = S.direction === 'en-tr' ? 'İngilizce → Türkçe' : 'Türkçe → İngilizce';
-
-  const seg = (name, opts, current) => `
-    <div class="seg" role="group">
-      ${opts.map(([v, l]) => `<button data-set="${name}" data-val="${v}"
-        aria-pressed="${current === v}">${l}</button>`).join('')}
-    </div>`;
-
-  const key = (k) => `<kbd>${esc(k)}</kbd>`;
-
-  return `
-    <div class="settings">
-      <h1 class="page-title">Ayarlar</h1>
-      <div class="set-group">
-        <h2>Görünüm</h2>
-        <div class="set-row">
-          <div class="info"><div class="lbl">Tema</div></div>
-          <div class="ctl">${seg('theme', [['auto', 'Sistem'], ['light', 'Açık'], ['dark', 'Koyu']], S.theme)}</div>
-        </div>
-      </div>
-
-      <div class="set-group">
-        <h2>Arama yönü</h2>
-        <div class="set-row">
-          <div class="info">
-            <div class="lbl">Varsayılan yön</div>
-            <div class="hint">${esc(dirLabel)}</div>
-          </div>
-          <div class="ctl">${seg('direction', [['en-tr', 'EN → TR'], ['tr-en', 'TR → EN']], S.direction)}</div>
-        </div>
-      </div>
-
-      <div class="set-group">
-        <h2>Telaffuz</h2>
-        <div class="set-row">
-          <div class="info">
-            <div class="lbl">Ses kaynağı</div>
-            <div class="hint">Wikimedia kaydı, bulunamazsa tarayıcı sesi</div>
-          </div>
-        </div>
-        <div class="set-row">
-          <div class="info">
-            <div class="lbl">Tarayıcı sesi</div>
-            <div class="hint">${speech.CAN_SPEAK ? 'Destekleniyor' : 'Bu tarayıcı desteklemiyor'}</div>
-          </div>
-        </div>
-      </div>
-
-      <div class="set-group">
-        <h2>Depolama</h2>
-        <div class="set-row">
-          <div class="info">
-            <div class="lbl">Çevrimdışı kopya</div>
-            <div class="hint" id="cacheinfo">Hesaplanıyor…</div>
-          </div>
-          <div class="ctl"><button class="textbtn" data-act="clearcache">Temizle</button></div>
-        </div>
-        <div class="set-row">
-          <div class="info">
-            <div class="lbl">Favoriler</div>
-            <div class="hint">${S.favorites.length} kelime kayıtlı</div>
-          </div>
-          <div class="ctl"><button class="textbtn" data-act="clearfav">Hepsini sil</button></div>
-        </div>
-        <div class="set-row">
-          <div class="info">
-            <div class="lbl">Son aramalar</div>
-            <div class="hint">${(S.recent || []).length
-              ? `${S.recent.length} kelime`
-              : 'Kayıt yok'}</div>
-          </div>
-          <div class="ctl"><button class="textbtn" data-act="clearrecent">Temizle</button></div>
-        </div>
-      </div>
-
-      <div class="set-group">
-        <h2>Kısayollar</h2>
-        <div class="set-row">
-          <div class="info"><div class="lbl">Aramaya odaklan</div></div>
-          <div class="ctl"><div class="keys">${key('/')}</div></div>
-        </div>
-        <div class="set-row">
-          <div class="info"><div class="lbl">Sonuçlar arasında gez</div></div>
-          <div class="ctl"><div class="keys">${key('↑')}${key('↓')}</div></div>
-        </div>
-        <div class="set-row">
-          <div class="info"><div class="lbl">Seçili sonucu aç</div></div>
-          <div class="ctl"><div class="keys">${key('Enter')}</div></div>
-        </div>
-        <div class="set-row">
-          <div class="info"><div class="lbl">Geri dön</div></div>
-          <div class="ctl"><div class="keys">${key('Esc')}</div></div>
-        </div>
-      </div>
-
-      <!--
-        Atıf burada duruyor, alt bilgide değil.
-        Önceden her ekranın altında üç satır lisans metni vardı; mobilde sürekli
-        görünüyor ve içeriği aşağı itiyordu. Lisans yalnızca "ulaşılabilir"
-        olmak zorunda — ayrı bir bölüm bunu karşılıyor. Her maddede zaten
-        "ikinci kaynaktan gelir" notu var.
-      -->
-      <div class="set-group">
-        <h2>Hakkında</h2>
-        <p class="about">
-          Sözlük verisi
-          <a href="https://en.wiktionary.org" target="_blank" rel="noopener">Wiktionary</a>'den
-          türetilmiştir,
-          <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>
-          lisansı altındadır. Türkçe karşılıkların bir bölümü
-          <a href="https://github.com/freedict/fd-dictionaries" target="_blank" rel="noopener">FreeDict eng-tur</a>'den
-          gelir, GPL-2.0+ lisansı altındadır. Ses kayıtları
-          <a href="https://commons.wikimedia.org" target="_blank" rel="noopener">Wikimedia Commons</a>'tan gelir.
-        </p>
-        <p class="about about-links">
-          <a href="https://github.com/BerkeHazar/Lumen" target="_blank" rel="noopener">Kaynak kodu</a>
-          · MIT lisansı
-        </p>
-      </div>
-    </div>`;
-}
-
-/* ------------------------------------------------------------------ kabuk */
-
-function viewShell() {
-  const r = S.route;
-  const back = r.name !== 'search';
-  const dirA = S.direction === 'en-tr';
-
-  return `
-    <header class="topbar">
-      ${back ? `<button class="ibtn" data-act="back" aria-label="Geri">${icon('back', { size: 19 })}</button>` : ''}
-      <button class="brand" data-act="home" aria-label="Ana sayfa">
-        ${logoMark({ size: 20 })}<span class="wordmark">Lumen</span>
-      </button>
-      ${r.name === 'search' ? `
-      <button class="dir" data-act="flip" aria-label="Arama yönünü değiştir"
-              title="Yönü değiştir">
-        <span class="${dirA ? 'on' : 'off'}">EN</span>
-        ${icon('swap', { size: 15 })}
-        <span class="${dirA ? 'off' : 'on'}">TR</span>
-      </button>` : ''}
-      <span class="spacer"></span>
-      <button class="ibtn" data-route="favorites" aria-label="Favoriler"
-              aria-current="${r.name === 'favorites'}">${icon('bookmark', { size: 19 })}</button>
-      <a class="ibtn" href="https://github.com/BerkeHazar/Lumen" target="_blank"
-         rel="noopener" aria-label="GitHub deposu" title="GitHub">${icon('github', { size: 16 })}</a>
-      <button class="ibtn" data-route="settings" aria-label="Ayarlar"
-              aria-current="${r.name === 'settings'}">${icon('sliders', { size: 19 })}</button>
-      <button class="ibtn" data-act="theme" aria-label="Temayı değiştir">${icon('contrast', { size: 19 })}</button>
-    </header>
-    <main class="main" id="view"></main>
-    <div id="toast"></div>`;
-}
-
-/* ------------------------------------------------------------------ çizim */
-
-function currentView() {
-  switch (S.route.name) {
-    case 'entry': return viewEntry();
-    case 'favorites': return viewFavorites();
-    case 'settings': return viewSettings();
-    default: return viewSearch();
-  }
-}
-
-function render() {
-  const view = document.getElementById('view');
-  if (!view) return;
-
-  const active = document.activeElement;
-  const wasInput = active && (active.id === 'q' || active.id === 'fq');
-  const caret = wasInput ? active.selectionStart : null;
-  const which = active ? active.id : null;
-
-  view.innerHTML = currentView();
-
-  const app = document.querySelector('.app');
-  if (app) {
-    // Madde ekranı iki kolon ister; arama/favoriler/ayarlar tek kolonda kalır.
-    app.classList.toggle('wide', S.route.name === 'entry');
-    /*
-     * Giriş ekranı açıkken üst çubuk tümüyle gizlenir: aynı markayı hem ortada
-     * hem tepede göstermek iki marka yaratıyordu, yalnızca markayı gizlemek ise
-     * sol tarafta boş bir oyuk bırakıyordu. Yön değiştirme düğmesi kapağa
-     * taşındı, diğer denetimler kapatınca geri geliyor.
-     *
-     * Sınıf, hero kapandığında da kaldırılır (collapseHero) — yeniden çizim
-     * gerekmez, geçiş kesilmez.
-     */
-    const heroOn = !!view.querySelector('.hero.is-open');
-    app.classList.toggle('hero-open', heroOn);
-
-    // Kapak tam ekran olsun: üst çubuğun yüksekliği ölçülüp CSS'e veriliyor,
-    // böylece "100dvh - 67px" gibi elle tutulur bir sabit kalmıyor.
-    if (heroOn) {
-      const bar = app.querySelector('.topbar');
-      if (bar) app.style.setProperty('--topbar-h', bar.offsetHeight + 'px');
-    }
-  }
-
-  // Odak ve imleç konumunu koru — her tuş vuruşunda alan sıfırlanmasın.
-  // Kapak açıksa odak geri VERİLMEZ: `focus()` bir `focusin` üretir, o da
-  // kapağı anında kapatır — kapak açılır açılmaz kapanıyordu.
-  if (wasInput && !view.querySelector('.hero.is-open')) {
-    const el = document.getElementById(which);
-    if (el) {
-      el.focus();
-      if (caret != null) { try { el.setSelectionRange(caret, caret); } catch { /* yok say */ } }
-    }
-  }
-}
-
-/*
- * Kapak, boş arama ekranının hâlidir.
- *
- * Ölçüt: arama ekranı, sorgu yok, geçmiş yok, yükleme yok. Kapak bir kez
- * kapanınca oturum boyunca kapalı kalması yanlıştı — kullanıcı aramayı
- * temizlediğinde ya da boş alandan çıktığında yine "boş ekran" durumundadır.
- */
-function heroEligible() {
-  return S.route.name === 'search'
-    && !S.query
-    && !S.loading
-    && !(S.recent || []).length;
-}
-
-/*
- * Giriş ekranını kapatır — YENİDEN ÇİZMEDEN.
- *
- * Neden render() değil: yeniden çizim arama alanını DOM'dan söküp yeniden
- * kurar, odak ve imleç kaybolur, geçiş animasyonu da kesilir. Burada yalnızca
- * sınıf kaldırılıyor; CSS geri kalanı hallediyor (blok yukarı süzülür, marka
- * söner, üst çubuktaki marka belirir, alttaki içerik görünür).
- */
-function collapseHero() {
-  if (!S.hero) return;
-  S.hero = false;
-
-  const app = document.querySelector('.app');
-  if (app) app.classList.remove('hero-open');
-
-  const el = document.querySelector('.hero.is-open');
-  if (!el) return;
-  el.classList.remove('is-open');
-
-  // Marka DOM'dan SİLİNMEZ, yalnızca gizlenir: geri açılışta aynı düğüm
-  // kullanılıyor, yoksa geri açılış animasyonsuz oluyordu. Ekran okuyucu
-  // kapalı başlığı okumasın diye aria-hidden veriliyor.
-  el.querySelector('.hero-brand')?.setAttribute('aria-hidden', 'true');
-}
-
-/** Kapağı geri açar — kapanışla aynı geçişi kullanır (sınıf değişimi). */
-function expandHero() {
-  S.hero = true;
-
-  const el = document.querySelector('.hero');
-  if (!el) { render(); return; }
-
-  const app = document.querySelector('.app');
-  if (app) app.classList.add('hero-open');
-
-  el.classList.add('is-open');
-  el.querySelector('.hero-brand')?.removeAttribute('aria-hidden');
-}
-
-/** Yalnızca üst çubuğu yeniden çizer (tema/yön değişiminde). */
-function renderShell() {
-  const app = document.querySelector('.app');
-  if (!app) return;
-  const header = app.querySelector('.topbar');
-  const tmp = document.createElement('div');
-  tmp.innerHTML = viewShell();
-  header.replaceWith(tmp.querySelector('.topbar'));
-}
-
-/* ------------------------------------------------------------------ yönlendirme */
-
-function parseHash() {
-  const h = location.hash.replace(/^#\/?/, '');
-  if (!h) return { name: 'search', word: null };
-  if (h === 'favorites') return { name: 'favorites', word: null };
-  if (h === 'settings') return { name: 'settings', word: null };
-  if (h.startsWith('w/')) return { name: 'entry', word: decodeURIComponent(h.slice(2)) };
-  return { name: 'search', word: null };
-}
-
-/*
- * Uygulama içi gezinme derinliği.
- *
- * "Geri" düğmesi önceden history.length > 1 ölçütünü kullanıyordu; bu yanlış.
- * Paylaşılan bir kelime bağlantısıyla (#/w/water) doğrudan giren kullanıcının
- * tarayıcı geçmişinde uygulamaya ait hiçbir adım yoktur, ama history.length
- * yine de > 1 olur. Ölçüm: geri'ye basınca uygulama about:blank'e düşüyordu —
- * kullanıcı boş sayfada kalıyordu.
- *
- * Doğru ölçüt kaç kez uygulama içi yönlendirme yapıldığı. Tarayıcının kendi
- * geri/ileri düğmesi popstate tetikler; sayaç orada düşürülür.
- */
-let navDepth = 0;
-
-function go(hash, replace = false) {
-  if (replace) location.replace(hash);
-  else { navDepth++; location.hash = hash; }
-}
-
-window.addEventListener('popstate', () => { if (navDepth > 0) navDepth--; });
-
-/**
- * Uygulamadan çıkmadan geri gider.
- * Uygulama içi bir adım varsa gerçekten geri gider (kelimeden kelimeye
- * gezinme korunur); yoksa aramaya döner.
- */
-function goBack() {
-  if (navDepth > 0) history.back();
-  else go('#/', true);
-}
-
-async function route() {
-  const prev = S.route;
-  S.route = parseHash();
-  speech.stop();
-  S.speaking = null;
-  S.sayStage = null;
-  clearToast();
-
-  /*
-   * Kaydırma konumu sıfırlanır — ama yalnızca ROTA DEĞİŞTİĞİNDE.
-   *
-   * Hash yönlendirmesinde tarayıcı kaydırma konumunu korur. Uzun bir maddeden
-   * (ör. "water", 3000 px) ayarlara geçen kullanıcı sayfayı ortadan açıyordu:
-   * ölçüm 900 px kaydırmadan sonra ayarların 352 px'te açılması. Aynı rotada
-   * yeniden çizimde (tema değişimi, favori ekleme) konum korunmalı.
-   */
-  const changed = prev.name !== S.route.name || prev.word !== S.route.word;
-  if (changed) window.scrollTo(0, 0);
-
-  // Madde başlığı sekmede kalıyordu: kelimeyi açıp aramaya dönünce sekme hâlâ
-  // "water — Lumen" yazıyordu. Madde rotası aşağıda openEntry ile üzerine yazar.
-  document.title = TITLE;
-
-  // Üst çubuk HER rotada güncellenir. Önce yalnızca aşağıda çağrılıyordu ve
-  // madde rotası erken return ettiği için geri düğmesi hiç çizilmiyordu —
-  // kullanıcı madde ekranından arayüze dönemiyordu.
-  renderShell();
-
-  if (S.route.name === 'entry') {
-    await openEntry(S.route.word, false);
-    return;
-  }
-
-  if (S.route.name === 'favorites') {
-    S.favorites = await store.listFavorites();
-    S.favoritesQuery = '';
-  }
-
-  if (S.route.name === 'settings') {
-    S.favorites = await store.listFavorites();
-  }
-
-  S.loading = false;
-  render();
-
-  // render() SONRASINDA çağrılmalı: #cacheinfo ancak ayarlar görünümü
-  // çizildikten sonra DOM'da olur.
-  if (S.route.name === 'settings') refreshCacheInfo();
-
-  if (S.route.name === 'search') {
-    const q = document.getElementById('q');
-    /*
-     * Giriş ekranı açıkken ODAKLANILMAZ.
-     *
-     * Otomatik odak `focusin` üretir, `focusin` de kapağı kapatır: kapak
-     * açılır açılmaz kapanıyordu (ilk denemede tam olarak bu oldu). Ayrıca
-     * mobilde klavyeyi hemen açar.
-     *
-     * Ölçüt `S.hero` DEĞİL, DOM: geçmiş araması olan kullanıcıda kapak hiç
-     * çizilmez ama `S.hero` hâlâ true olur — o durumda odaklanmayı atlamak
-     * hatalıydı (silme sonrası odak arama alanına dönmüyordu).
-     */
-    const heroShown = !!document.querySelector('.hero.is-open');
-    if (q && !heroShown && !matchMedia('(pointer: coarse)').matches) q.focus();
-  }
-}
-
-/* ------------------------------------------------------------------ arama */
-
-let searchToken = 0;
-
-async function runSearch(q) {
-  S.query = q;
-  S.cursor = -1;
-
-  if (!q.trim()) {
-    S.results = [];
-    render();
-    return;
-  }
-
-  const token = ++searchToken;
-  try {
-    if (!search.isReady()) {
-      S.loading = true; render();
-      const rows = await dict.loadIndex(S.direction);
-      if (token !== searchToken) return;
-      search.build(rows);
-      S.loading = false;
-    }
-    S.results = search.search(q);
-    render();
-    renderSuggest(q);
-  } catch (e) {
-    S.loading = false;
-    render();
-    toast(e.message || 'Sözlük yüklenemedi.');
-  }
-}
-
-/**
- * Sonuç bulunamadığında "şunu mu demek istedin" kutusunu doldurur.
- *
- * render() SONRASINDA çağrılmalı: #suggest ancak sonuçsuz görünüm
- * çizildikten sonra DOM'da olur.
- *
- * Bu kutu önceden yalnızca runSearch içinde dolduruluyordu. Ama dizin
- * açılışta arka planda hazırlandığı için normal yazma akışı her zaman
- * onInput'un hızlı yolundan geçiyor ve runSearch neredeyse hiç
- * çağrılmıyordu — yani öneri özelliği pratikte ölüydü.
- */
-function renderSuggest(q) {
-  const host = document.getElementById('suggest');
-  if (!host) return;
-  const sug = search.suggest(q);
-  if (!sug.length) return;
-  host.innerHTML = `
-    <div class="notice">
-      ${icon('search', { size: 18 })}
-      <div class="t"><b>Şunu mu demek istedin?</b>
-        <div class="words">
-          ${sug.map((s) => `<button class="textbtn" data-open="${esc(s.w)}">${esc(s.w)}</button>`).join('')}
-        </div>
-      </div>
-    </div>`;
-}
-
-/* ------------------------------------------------------------------ madde */
-
-async function openEntry(word, push = true) {
-  if (!word) return;
-  S.loading = true;
-  S.entry = null;
-  if (push) {
-    S.route = { name: 'entry', word };
-    go(`#/w/${encodeURIComponent(word)}`);
-  }
-  render();
-
-  try {
-    const e = await dict.lookup(word, S.direction);
-    S.entry = e;
-    S.loading = false;
-    S.favorites = await store.listFavorites();
-    render();
-    if (e) {
-      store.pushRecent(word).then((r) => { S.recent = r; });
-      document.title = `${e.w} — Lumen`;
-    } else {
-      document.title = TITLE;
-    }
-  } catch (err) {
-    S.loading = false;
-    S.entry = null;
-    render();
-    toast(err.offline
-      ? 'Bu kelime cihazda yok ve bağlantı kurulamadı.'
-      : 'Kelime yüklenemedi.');
-  }
-}
-
-/* ------------------------------------------------------------------ telaffuz */
-
-async function doSay(word) {
-  if (S.speaking === word && S.sayStage === 'playing') {
-    speech.stop();
-    S.speaking = null;
-    S.sayStage = null;
-    render();
-    return;
-  }
-
-  clearToast();
-  S.speaking = word;
-  S.sayStage = 'loading';
-  render();
-
-  const lang = S.direction === 'en-tr' ? 'en' : 'tr';
-  const own = (S.entry && S.entry.w === word ? S.entry.aud : null) || null;
-
-  const res = await speech.say(word, lang, (stage) => {
-    S.sayStage = stage === 'fallback' ? 'loading' : stage;
-    render();
-  }, own);
-
-  if (res.ok) {
-    S.sayStage = 'playing';
-    render();
-    const el = speech; // oynatma bitişini kestiremiyoruz; kısa süre sonra normale dön
-    setTimeout(() => {
-      if (S.speaking === word) { S.speaking = null; S.sayStage = null; render(); }
-    }, 2600);
-  } else {
-    S.speaking = null;
-    S.sayStage = null;
-    render();
-    toast(res.text || 'Telaffuz çalınamadı.', 'error', word);
-  }
-}
-
-/* ------------------------------------------------------------------ ayarlar */
-
-/**
- * Service worker'ın veri önbelleğini siler.
- *
- * Neden ayrı bir adım: sözlük parçaları İKİ yerde durur — IndexedDB (store.js)
- * ve service worker'ın HTTP önbelleği (sw.js, `lumen-data`). Yalnızca
- * IndexedDB boşaltılırsa SW katmanı aynı veriyi servis etmeye devam eder:
- * "çevrimdışı kopya silindi" bildirimi yalan olur, kullanıcı yeri boşaltamaz.
- * sw.js bu mesajı baştan beri dinliyordu ama gönderen yoktu.
- */
-async function clearServiceWorkerData() {
-  if (!('serviceWorker' in navigator)) return;
-  try {
-    const reg = await navigator.serviceWorker.getRegistration();
-    reg?.active?.postMessage({ type: 'clear-data-cache' });
-  } catch { /* sw yoksa uygulama yine çalışır */ }
-}
-
-async function refreshCacheInfo() {
-  const el = document.getElementById('cacheinfo');
-  if (!el) return;
-  const n = await store.dictCacheSize();
-  const a = await store.audioCacheSize();
-  el.textContent = n || a
-    ? `${n} sözlük parçası, ${a} ses kaydı adresi cihazda`
-    : 'Henüz çevrimdışı kopya yok';
-}
-
-async function setTheme(v) {
-  S.theme = await store.setSetting('theme', v);
-  applyTheme();
-  render();
-}
-
-/*
- * Dizini arka planda hazırlar.
- *
- * Ana ekrandaki madde sayısı dizin hazır olmadan bilinmiyor; ilk çizim her
- * zaman dizinden önce olduğu için sayı "0" çıkıp gizleniyordu. Dizin kurulunca
- * ekran bir kez tazelenir — ama yalnızca kullanıcı hâlâ boş aramada duruyorsa.
- *
- * `indexToken`: yön hızlıca iki kez değişirse eski kurulumun yenisini ezmesini
- * engeller.
- */
-let indexToken = 0;
-
-function warmIndex() {
-  const token = ++indexToken;
-  dict.loadIndex(S.direction)
-    .then((rows) => {
-      if (token !== indexToken) return;
-      search.build(rows);
-      if (S.route.name === 'search' && !S.query) render();
-    })
-    .catch(() => { /* ilk aramada tekrar denenir */ });
-}
-
-async function setDirection(v) {
-  S.direction = await store.setSetting('direction', v);
-  search.reset?.();
-  // yön değişince dizin baştan kurulur
-  S.results = [];
-  S.query = '';
-  S.entry = null;
-  renderShell();
-  if (S.route.name === 'entry') go('#/');
-  else render();
-  warmIndex();
-}
-
-/* ------------------------------------------------------------------ olaylar */
-
-async function onClick(ev) {
-  const t = ev.target.closest('[data-act], [data-open], [data-route], [data-set]');
-  if (!t) return;
-
-  /* ayar düğmeleri */
-  if (t.dataset.set) {
-    const { set, val } = t.dataset;
-    if (set === 'theme') setTheme(val);
-    if (set === 'direction') setDirection(val);
-    return;
-  }
-
-  /* yönlendirme */
-  if (t.dataset.route) {
-    go(`#/${t.dataset.route}`);
-    return;
-  }
-
-  /*
-   * Başlıktaki marka: her ekrandan arama ekranına döner.
-   * Zaten aramadaysa sayfa yeniden çizilmez — yalnızca arama alanına odaklanır.
-   * (Boşuna bir gezinme adımı eklemek "geri" düğmesini de kirletirdi.)
-   */
-  if (t.dataset.act === 'home') {
-    if (S.route.name === 'search') document.getElementById('q')?.focus();
-    else go('#/');
-    return;
-  }
-
-  /*
-   * Kelime açma yönlendirme üzerinden yapılır. Önceden burada doğrudan
-   * openEntry çağrılıyordu; hash de değiştiği için route() bir kez daha
-   * openEntry çalıştırıyor ve madde iki kez yükleniyordu.
-   * Hash zaten hedefle aynıysa hashchange tetiklenmez, o durumda doğrudan açılır
-   * (aynı maddenin eş anlamlısına tıklanması gibi).
-   */
-  if (t.dataset.open) {
-    const w = t.dataset.open;
-    const target = `#/w/${encodeURIComponent(w)}`;
-    if (location.hash === target) openEntry(w, false);
-    else go(target);
-    return;
-  }
-
-  const act = t.dataset.act;
-  if (!act) return;
-
-  switch (act) {
-    case 'back':
-      goBack();
-      break;
-
-    case 'clear': {
-      S.query = '';
-      S.results = [];
-      /*
-       * Temizleme, "boş ekran"a dönüştür. Önceki sürümde kapak bir kez
-       * kapandıktan sonra oturum boyunca bir daha açılmıyordu; aramayı
-       * temizleyen kullanıcı yine boş ekranda kalıyordu ama kapak yoktu.
-       * Alan yeniden odaklanmıyor: odaklanınca `focusin` kapağı hemen
-       * kapatıyor, yani açılıp kapanan bir sıçrama görünüyordu.
-       */
-      /*
-       * Buradan gelindiğinde ekranda kapak sarmalayıcısı YOK (sonuç listesi
-       * çiziliydi). O yüzden önce kapalı hâliyle çizilip bir sonraki karede
-       * açılıyor: aksi hâlde kapak aniden beliriyordu. Çift rAF, tarayıcının
-       * kapalı hâli boyayıp geçişi başlatabilmesi için gerekli.
-       */
-      const reopen = heroEligible();
-      S.hero = !reopen;
-      render();
-      if (reopen) {
-        requestAnimationFrame(() => requestAnimationFrame(() => expandHero()));
+      html += '<h3 class="home-h">SON ARAMALAR</h3><ul class="results">';
+      for (var i = 0; i < recent.length; i++) {
+        var w = recent[i];
+        html += '<li class="recent">'
+          + '<button class="result plain" data-open="' + esc(w) + '"><span class="rw" aria-hidden="true">&gt;</span><span class="w">' + esc(w) + '</span></button>'
+          + '<button class="recent-del" data-act="delrecent" data-word="' + esc(w) + '" title="Geçmişten sil" aria-label="' + esc(w) + ' kelimesini geçmişten sil">x</button>'
+          + '</li>';
       }
-      break;
+      html += '</ul>';
+    }
+    return html + '</div>';
+  }
+
+  function emptyBlock(q) {
+    var dirLabel = S.direction === 'en-tr' ? 'İngilizce' : 'Türkçe';
+    return '<div class="empty">'
+      + '<h3>Sonuç yok</h3>'
+      + '<p>"' + esc(q) + '" için ' + esc(dirLabel) + ' sözlükte karşılık bulunamadı.</p>'
+      + outsideLinks(q, S.direction)
+      + '</div>';
+  }
+
+  function resultsBlock() {
+    var q = S.query;
+    if (S.loading) {
+      return '<div class="sk">YÜKLENİYOR<span class="blink">_</span></div>';
+    }
+    if (!trim(q)) return homeBlock();
+    if (!S.results.length) return emptyBlock(q) + '<div id="suggest"></div>';
+
+    var html = '<div class="count">' + S.results.length + ' sonuç</div>'
+      + '<ul class="results" role="listbox" aria-label="Arama sonuçları">';
+    for (var i = 0; i < S.results.length; i++) {
+      var r = S.results[i];
+      var sel = i === S.cursor;
+      html += '<li><button class="result' + (sel ? ' sel' : '') + '" role="option" aria-selected="' + (sel ? 'true' : 'false') + '"'
+        + ' data-open="' + esc(r.w) + '" data-idx="' + i + '">'
+        + '<span class="w">' + mark(r.w, q) + '</span>'
+        + '<span class="pos">[' + esc(posTr(r.pos)) + ']</span>'
+        + '<span class="tr">' + esc(r.tr) + '</span>'
+        + '</button></li>';
+    }
+    return html + '</ul>';
+  }
+
+  function viewSearch() {
+    return fieldHtml() + '<div id="results-host">' + resultsBlock() + '</div>';
+  }
+
+  function renderSuggest(q) {
+    var host = $('suggest');
+    if (!host) return;
+    var sug = Q.suggest(q, 6);
+    if (!sug.length) return;
+    var words = '';
+    for (var i = 0; i < sug.length; i++) {
+      words += '<button class="textbtn" data-open="' + esc(sug[i].w) + '">' + esc(sug[i].w) + '</button> ';
+    }
+    host.innerHTML = '<div class="notice"><div class="t"><b>Şunu mu demek istedin?</b>'
+      + '<div class="words">' + words + '</div></div></div>';
+  }
+
+  function updateResultsHost() {
+    var host = $('results-host');
+    if (!host) return;
+    host.innerHTML = resultsBlock();
+    if (trim(S.query) && !S.results.length && !S.loading) renderSuggest(S.query);
+  }
+
+  function viewEntry() {
+    if (S.loading) {
+      return '<div class="sk">YÜKLENİYOR<span class="blink">_</span></div>';
+    }
+    var e = S.entry;
+    if (!e) {
+      return '<div class="empty">'
+        + '<h3>Kelime bulunamadı</h3>'
+        + '<p>Bu madde sözlükte yok. Yazımı kontrol edebilir ya da aramaya dönebilirsin.</p>'
+        + outsideLinks(S.route.word || '', S.direction)
+        + '</div>';
     }
 
-    /* Boş ana ekrandan rastgele madde açar. */
-    case 'random': {
-      const w = search.random ? search.random() : null;
-      if (w) go(`#/w/${encodeURIComponent(w)}`);
-      break;
+    var enTr = S.direction === 'en-tr';
+    var fav = false;
+    for (var fi = 0; fi < S.favorites.length; fi++) {
+      if (S.favorites[fi].w === e.w && S.favorites[fi].dir === S.direction) { fav = true; break; }
+    }
+    var busy = S.speaking === e.w;
+
+    var ipas = [];
+    var rawIpa = e.ipa || [];
+    for (var ii = 0; ii < rawIpa.length; ii++) {
+      if (rawIpa[ii] && rawIpa[ii].v) ipas.push(rawIpa[ii].v);
+    }
+    var syl = (e.syl || []).join('·');
+    var hasAudio = Sp.canPlay(e.aud);
+
+    var sayBtn = hasAudio
+      ? '<button class="say" data-act="say" data-word="' + esc(e.w) + '" aria-label="Telaffuz et">'
+        + (busy && S.sayStage === 'playing' ? '&gt;&gt; Çalıyor' : '(&gt;) Dinle') + '</button>'
+      : '';
+
+    var srcLang = enTr ? 'İngilizce' : 'Türkçe';
+    var dstLang = enTr ? 'Türkçe' : 'İngilizce';
+    var dirLabel = srcLang + ' → ' + dstLang;
+
+    /* ---- Türkçe karşılıklar (tek satırda bir anlam) ---- */
+    var trRows = '';
+    var seenTr = {};
+    var trItemCount = 0;
+    var senses = e.s || [];
+    for (var si = 0; si < senses.length; si++) {
+      var s = senses[si];
+      var list = s.tr || [];
+      var fresh = [];
+      for (var ti = 0; ti < list.length; ti++) {
+        var t = trim(list[ti]);
+        var tKey = trLower(t);
+        if (!t || Object.prototype.hasOwnProperty.call(seenTr, tKey)) continue;
+        seenTr[tKey] = true;
+        fresh.push(t);
+      }
+      if (!fresh.length) continue;
+      trItemCount += fresh.length;
+      var trSpans = '';
+      for (var fj = 0; fj < fresh.length; fj++) {
+        if (fj) trSpans += '<span class="sep">·</span>';
+        trSpans += '<span class="tr">' + esc(fresh[fj]) + '</span>';
+      }
+      trRows += '<li class="row"><span class="k">' + esc(posTr(s.pos)) + '</span>'
+        + '<span class="trs">' + trSpans + '</span></li>';
     }
 
-    case 'delrecent': {
-      S.recent = await store.removeRecent(t.dataset.word);
-      render();
-      // Klavyeyle gezen kullanıcı odak kaybetmesin
-      document.getElementById('q')?.focus();
-      break;
+    var wtrFresh = [];
+    var wtrRaw = e.wtr || [];
+    for (var wi = 0; wi < wtrRaw.length; wi++) {
+      var wt = trim(wtrRaw[wi]);
+      if (wt && !Object.prototype.hasOwnProperty.call(seenTr, trLower(wt))) wtrFresh.push(wt);
     }
 
-    case 'flip': {
-      setDirection(S.direction === 'en-tr' ? 'tr-en' : 'en-tr');
-      break;
+    var trPanel = (trRows || wtrFresh.length)
+      ? '<section class="panel">'
+        + '<h2 class="panel-h"><span>' + srcLang + ' <i>&gt;</i> ' + dstLang + '</span>'
+        + '<em>' + (trItemCount + wtrFresh.length) + ' karşılık</em></h2>'
+        + (trRows ? '<ol class="rows">' + trRows + '</ol>' : '')
+        + (wtrFresh.length
+          ? '<div class="wtr-group">'
+            + '<ol class="rows"><li class="row"><span class="k">2. kaynak</span><span class="trs">'
+            + (function () {
+              var out = '';
+              for (var k = 0; k < wtrFresh.length; k++) {
+                if (k) out += '<span class="sep">·</span>';
+                out += '<span class="tr">' + esc(wtrFresh[k]) + '</span>';
+              }
+              return out;
+            })()
+            + '</span></li></ol>'
+            + (trRows ? '<p class="srcnote">FreeDict kaynağından gelir; maddenin bütün anlamlarını kapsamayabilir.</p>' : '')
+            + '</div>'
+          : '')
+        + '</section>'
+      : '';
+
+    /* ---- tanımlar ---- */
+    var defRows = '';
+    var defCount = 0;
+    for (var di = 0; di < senses.length; di++) {
+      var ds = senses[di];
+      var def = enTr ? (ds.def || '') : ((ds.en && ds.en[0]) || '');
+      if (!def) continue;
+      defCount++;
+      var ex = (ds.ex && ds.ex[0]) || '';
+      defRows += '<li class="row"><span class="k">' + esc(posTr(ds.pos)) + '</span>'
+        + '<span class="c-src"><span class="def">' + esc(def) + '</span>'
+        + (ex ? '<span class="ex">' + esc(ex) + '</span>' : '')
+        + '</span></li>';
     }
 
-    /* giriş ekranını kapat — logoya/isme basınca da kapanır */
-    case 'heroclose':
-      collapseHero();
-      break;
+    var defPanel = defRows
+      ? '<section class="panel">'
+        + '<h2 class="panel-h"><span>İngilizce tanımları</span><em>' + defCount + ' anlam</em></h2>'
+        + '<ol class="rows">' + defRows + '</ol>'
+        + '</section>'
+      : '';
 
-    case 'theme': {
-      const order = ['auto', 'light', 'dark'];
-      const next = order[(order.indexOf(S.theme) + 1) % order.length];
-      setTheme(next);
-      break;
+    /* ---- yan panel ---- */
+    var head = trLower(e.w);
+
+    function relWords(list) {
+      var out = [];
+      var seen = {};
+      var src = list || [];
+      for (var i = 0; i < src.length; i++) {
+        var w = src[i];
+        if (!w) continue;
+        var low = trLower(w);
+        if (low === head || Object.prototype.hasOwnProperty.call(seen, low)) continue;
+        seen[low] = true;
+        out.push(w);
+      }
+      return out;
     }
 
-    case 'say':
-      doSay(t.dataset.word);
-      break;
-
-    case 'retry':
-      doSay(t.dataset.word);
-      break;
-
-    case 'fav': {
-      const e = S.entry;
-      if (!e) break;
-      const on = await store.toggleFavorite({
-        w: e.w, dir: S.direction, pos: (e.s && e.s[0] && e.s[0].pos) || '',
-        tr: (e.s && e.s[0] && e.s[0].tr) || [],
-      });
-      S.favorites = await store.listFavorites();
-      render();
-      toast(on ? `"${e.w}" favorilere eklendi.` : `"${e.w}" favorilerden çıkarıldı.`, 'ok');
-      break;
+    function wlinks(list) {
+      var items = relWords(list);
+      var out = '';
+      for (var i = 0; i < items.length; i++) {
+        if (i) out += '<span class="cm">, </span>';
+        out += '<button class="wlink" data-open="' + esc(items[i]) + '">' + esc(items[i]) + '</button>';
+      }
+      return out;
     }
 
-    case 'clearcache': {
-      await store.clearDictCache();
-      await store.clearAudio();
-      dict.resetMemoryCache();
-      await clearServiceWorkerData();
-      refreshCacheInfo();
-      toast('Çevrimdışı kopya silindi.', 'ok');
-      break;
+    function sidePanel(title, body) {
+      return body ? '<section class="sp"><h3>' + title + '</h3><div class="sp-b">' + body + '</div></section>' : '';
     }
 
-    case 'clearfav': {
-      await store.clearFavorites();
-      S.favorites = [];
-      render();
-      toast('Favoriler silindi.', 'ok');
-      break;
+    var side = '';
+    side += sidePanel('Heceleme', (e.syl || []).length > 1 ? '<span class="mono">' + esc(syl) + '</span>' : '');
+    side += sidePanel('Telaffuz', ipas.length
+      ? (function () {
+        var out = '';
+        for (var p = 0; p < ipas.length; p++) out += '<span class="ipa">/' + esc(ipas[p]) + '/</span> ';
+        return out;
+      })()
+      : '');
+    side += sidePanel('Eş anlamlılar', wlinks(e.syn));
+    side += sidePanel('Zıt anlamlılar', wlinks(e.ant));
+    side += sidePanel('İlgili terimler', wlinks(e.rel));
+    side += sidePanel('Türevler', wlinks(e.der));
+
+    var etyBlock = e.ety
+      ? '<section class="ety"><h3>Etimoloji</h3><p>' + esc(e.ety) + '</p></section>'
+      : '';
+
+    var stemNote = e.via === 'stem' && e.lemma
+      ? '<p class="stemnote">"' + esc(S.route.word || '') + '" çekimli biçim — <b>' + esc(e.lemma) + '</b> maddesi gösteriliyor.</p>'
+      : '';
+
+    var body = trPanel + defPanel || '<p class="none-pad">Bu madde için tanım yok.</p>';
+
+    return '<div class="entry">'
+      + '<div class="entry-head">'
+      + '<div class="entry-actions"><button class="ibtn favbtn" data-act="fav" data-word="' + esc(e.w) + '" aria-pressed="' + (fav ? 'true' : 'false') + '" title="' + (fav ? 'Favoriden çıkar' : 'Favoriye ekle') + '" aria-label="' + (fav ? 'Favoriden çıkar' : 'Favoriye ekle') + '">' + (fav ? '★' : '☆') + '</button></div>'
+      + '<h1>' + esc(e.w) + '</h1>'
+      + '<div class="entry-meta">'
+      + '<span class="dirchip">' + dirLabel + '</span>'
+      + (ipas.length ? '<span class="ipa">/' + esc(ipas[0]) + '/</span>' : '')
+      + (syl ? '<span class="syl">' + esc(syl) + '</span>' : '')
+      + sayBtn
+      + '</div>'
+      + '</div>'
+      + stemNote
+      + '<div class="entry-grid">'
+      + '<div class="col-main">' + body + '</div>'
+      + '<aside class="col-side">' + side + '</aside>'
+      + '</div>'
+      + etyBlock
+      + '<p class="hintbar"><span>[Esc] aramaya dön</span> <span>[←] geri</span></p>'
+      + '</div>';
+  }
+
+  function favListHtml() {
+    var q = S.favoritesQuery;
+    var list = [];
+    for (var i = 0; i < S.favorites.length; i++) {
+      var f = S.favorites[i];
+      if (!q || Q.fold(f.w).indexOf(Q.fold(q)) >= 0) list.push(f);
+    }
+    if (!S.favorites.length) {
+      return '<div class="empty"><h3>Henüz favori yok</h3>'
+        + '<p>Bir maddeyi açıp yıldıza dokunduğunda buraya eklenir.</p></div>';
+    }
+    if (!list.length) {
+      return '<div class="empty"><h3>Eşleşme yok</h3>'
+        + '<p>Favorilerin içinde "' + esc(q) + '" bulunamadı.</p></div>';
+    }
+    var html = '<ul class="results">';
+    for (var j = 0; j < list.length; j++) {
+      var row = list[j];
+      var trs = (row.tr || []).slice(0, 3);
+      var trText = '';
+      for (var k = 0; k < trs.length; k++) trText += (k ? ', ' : '') + trs[k];
+      html += '<li><button class="result" data-open="' + esc(row.w) + '" data-dir="' + esc(row.dir) + '">'
+        + '<span class="w">' + mark(row.w, q) + '</span>'
+        + '<span class="pos">[' + esc(posTr(row.pos)) + ']</span>'
+        + '<span class="tr">' + esc(trText) + '</span>'
+        + '</button></li>';
+    }
+    return html + '</ul>';
+  }
+
+  function viewFavorites() {
+    var q = S.favoritesQuery;
+    return '<table class="field"><tr>'
+      + '<td class="fl" aria-hidden="true">FAV&gt;</td>'
+      + '<td class="fi"><input id="fq" type="search" autocomplete="off" spellcheck="false" aria-label="Favorilerde ara" placeholder="Favorilerde ara" value="' + esc(q) + '"></td>'
+      + (S.favorites.length ? '<td class="fx"><span class="count">' + S.favorites.length + ' kelime</span></td>' : '')
+      + '</tr></table>'
+      + '<div id="fav-host">' + favListHtml() + '</div>';
+  }
+
+  function viewSettings() {
+    var dirLabel = S.direction === 'en-tr' ? 'İngilizce → Türkçe' : 'Türkçe → İngilizce';
+
+    function seg(name, opts, current) {
+      var out = '<div class="seg">';
+      for (var i = 0; i < opts.length; i++) {
+        out += '<button data-set="' + name + '" data-val="' + opts[i][0] + '" aria-pressed="' + (current === opts[i][0] ? 'true' : 'false') + '"'
+          + (current === opts[i][0] ? ' class="on"' : '') + '>' + opts[i][1] + '</button>';
+      }
+      return out + '</div>';
     }
 
-    case 'clearrecent': {
-      // store.clearRecent() baştan beri vardı ama hiçbir yerden çağrılmıyordu:
-      // geçmişi tümden silmenin arayüzde karşılığı yoktu, yalnızca tek tek
-      // satır silinebiliyordu. Bu düğme o boşluğu kapatır.
-      S.recent = await store.clearRecent();
-      render();
-      toast('Son aramalar silindi.', 'ok');
-      break;
+    return '<div class="settings">'
+      + '<h1 class="page-title">Ayarlar</h1>'
+
+      + '<div class="set-group"><h2>Görünüm</h2>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Tema</div><div class="hint">Koyu = yeşil ekran, Açık = kâğıt</div></div>'
+      + '<div class="ctl">' + seg('theme', [['auto', 'Sistem'], ['light', 'Açık'], ['dark', 'Koyu']], S.theme) + '</div></div>'
+      + '</div>'
+
+      + '<div class="set-group"><h2>Arama yönü</h2>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Varsayılan yön</div><div class="hint">' + esc(dirLabel) + '</div></div>'
+      + '<div class="ctl">' + seg('direction', [['en-tr', 'EN → TR'], ['tr-en', 'TR → EN']], S.direction) + '</div></div>'
+      + '</div>'
+
+      + '<div class="set-group"><h2>Telaffuz</h2>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Ses kaynağı</div><div class="hint">Maddenin Wikimedia kaydı; yoksa tarayıcı sesi</div></div></div>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Tarayıcı sesi</div><div class="hint">' + (Sp.canSpeak ? 'Destekleniyor' : 'Bu tarayıcı desteklemiyor') + '</div></div></div>'
+      + '</div>'
+
+      + '<div class="set-group"><h2>Depolama</h2>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Çevrimdışı kopya</div><div class="hint" id="cacheinfo">Hesaplanıyor…</div></div>'
+      + '<div class="ctl"><button class="textbtn" data-act="clearcache">Temizle</button></div></div>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Favoriler</div><div class="hint">' + S.favorites.length + ' kelime kayıtlı</div></div>'
+      + '<div class="ctl"><button class="textbtn" data-act="clearfav">Hepsini sil</button></div></div>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Son aramalar</div><div class="hint">'
+      + ((S.recent || []).length ? S.recent.length + ' kelime' : 'Kayıt yok') + '</div></div>'
+      + '<div class="ctl"><button class="textbtn" data-act="clearrecent">Temizle</button></div></div>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Cihazda saklama</div><div class="hint">Ayarlar, favoriler ve son aramalar bu cihazda tutulur (localStorage). Eski cihazlarda sözlük her açılışta internetten gelir.</div></div></div>'
+      + '</div>'
+
+      + '<div class="set-group"><h2>Kısayollar</h2>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Aramaya odaklan</div></div><div class="ctl"><kbd>/</kbd> <kbd>Ctrl+K</kbd></div></div>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Sonuçlar arasında gez</div></div><div class="ctl"><kbd>↑</kbd> <kbd>↓</kbd></div></div>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Seçili sonucu aç</div></div><div class="ctl"><kbd>Enter</kbd></div></div>'
+      + '<div class="set-row"><div class="info"><div class="lbl">Geri dön</div></div><div class="ctl"><kbd>Esc</kbd></div></div>'
+      + '</div>'
+
+      + '<div class="set-group"><h2>Hakkında</h2>'
+      + '<p class="about">Sözlük verisi <a href="https://en.wiktionary.org" target="_blank" rel="noopener">Wiktionary</a>\'den türetilmiştir, '
+      + '<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a> lisansı altındadır. '
+      + 'Türkçe karşılıkların bir bölümü <a href="https://github.com/freedict/fd-dictionaries" target="_blank" rel="noopener">FreeDict eng-tur</a>\'den gelir, GPL-2.0+ lisansı altındadır. '
+      + 'Ses kayıtları <a href="https://commons.wikimedia.org" target="_blank" rel="noopener">Wikimedia Commons</a>\'tan gelir.</p>'
+      + '<p class="about about-links"><a href="https://github.com/BerkeHazar/Lumen" target="_blank" rel="noopener">Kaynak kodu</a> · MIT lisansı</p>'
+      + '</div>'
+      + '</div>';
+  }
+
+  /* ------------------------------------------------------------------ kabuk */
+
+  function viewShell() {
+    var r = S.route;
+    var back = r.name !== 'search';
+    var dirA = S.direction === 'en-tr';
+
+    return '<div class="topbar">'
+      + (back ? '<button class="ibtn" data-act="back" title="Geri" aria-label="Geri">&lt;</button>' : '')
+      + '<button class="brand" data-act="home" title="Ana sayfa" aria-label="Ana sayfa">LUMEN</button>'
+      + (r.name === 'search'
+        ? '<button class="dir" data-act="flip" title="Arama yönünü değiştir" aria-label="Arama yönünü değiştir">' + (dirA ? 'EN&gt;TR' : 'TR&gt;EN') + ' <span class="swap">&#8644;</span></button>'
+        : '')
+      + '<span class="tb-right">'
+      + '<button class="ibtn" data-route="favorites" title="Favoriler" aria-label="Favoriler">F</button>'
+      + '<a class="ibtn" href="https://github.com/BerkeHazar/Lumen" target="_blank" rel="noopener" title="GitHub deposu" aria-label="GitHub deposu">G</a>'
+      + '<button class="ibtn" data-route="settings" title="Ayarlar" aria-label="Ayarlar">A</button>'
+      + '<button class="ibtn" data-act="theme" title="Temayı değiştir" aria-label="Temayı değiştir">T</button>'
+      + '</span>'
+      + '</div>';
+  }
+
+  function currentView() {
+    switch (S.route.name) {
+      case 'entry': return viewEntry();
+      case 'favorites': return viewFavorites();
+      case 'settings': return viewSettings();
+      default: return viewSearch();
     }
   }
-}
 
-/* `await` içeren onClick için sarmalayıcı */
-const on = (ev) => { Promise.resolve(onClick(ev)).catch(() => {}); };
+  function bindInputs() {
+    var q = $('q');
+    if (q) q.oninput = onInput;
+    var fq = $('fq');
+    if (fq) fq.oninput = onInput;
+  }
 
-let inputTimer = null;
+  function renderView() {
+    var view = $('view');
+    if (!view) return;
 
-function onInput(ev) {
-  const el = ev.target;
-  if (el.id === 'q') {
-    S.query = el.value;
-    S.cursor = -1;
-    // dizin hazırsa anında ara, değilse kısa gecikmeyle
-    if (search.isReady()) {
-      S.results = search.search(el.value);
-      render();
-      renderSuggest(el.value);
+    var active = document.activeElement;
+    var wasInput = active && (active.id === 'q' || active.id === 'fq');
+    var which = wasInput ? active.id : null;
+    var caret = null;
+    if (wasInput) {
+      try { caret = active.selectionStart; } catch (e) { /* yok say */ }
+    }
+
+    view.innerHTML = currentView();
+    var app = $('app');
+    if (app) app.className = 'app' + (S.route.name === 'entry' ? ' wide' : '');
+    bindInputs();
+
+    // Odak ve imleç konumunu koru
+    if (wasInput && which) {
+      var el = $(which);
+      if (el) {
+        try {
+          el.focus();
+          if (caret != null) el.setSelectionRange(caret, caret);
+        } catch (e2) { /* yok say */ }
+      }
+    }
+  }
+
+  function renderShell() {
+    var top = $('top');
+    if (top) top.innerHTML = viewShell();
+  }
+
+  /* ---------------------------------------------------------------- yönlendirme */
+
+  function parseHash() {
+    var h = String(location.hash || '').replace(/^#\/?/, '');
+    if (!h) return { name: 'search', word: null };
+    if (h === 'favorites') return { name: 'favorites', word: null };
+    if (h === 'settings') return { name: 'settings', word: null };
+    if (h.indexOf('w/') === 0) {
+      var word = h.slice(2);
+      try { word = decodeURIComponent(word); } catch (e) { /* ham kalsın */ }
+      return { name: 'entry', word: word };
+    }
+    return { name: 'search', word: null };
+  }
+
+  var navDepth = 0;
+
+  function go(hash, replace) {
+    if (replace) {
+      location.replace(hash);
     } else {
-      clearTimeout(inputTimer);
-      inputTimer = setTimeout(() => runSearch(el.value), 90);
+      navDepth++;
+      location.hash = hash;
     }
-    return;
-  }
-  if (el.id === 'fq') {
-    S.favoritesQuery = el.value;
-    render();
-  }
-}
-
-function onKey(ev) {
-  const tag = (ev.target.tagName || '').toLowerCase();
-  const typing = tag === 'input' || tag === 'textarea';
-
-  /* aramaya odakla */
-  if (!typing && (ev.key === '/' || ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k'))) {
-    ev.preventDefault();
-    if (S.route.name !== 'search') go('#/');
-    setTimeout(() => document.getElementById('q')?.focus(), 30);
-    return;
   }
 
-  if (ev.key === 'Escape') {
-    // Giriş ekranı açıksa Esc onu kapatır — aramadan çıkmaz.
-    if (document.querySelector('.hero.is-open')) { collapseHero(); return; }
-    if (typing && ev.target.value) {
-      ev.target.value = '';
-      ev.target.dispatchEvent(new Event('input', { bubbles: true }));
+  if (window.addEventListener) {
+    window.addEventListener('popstate', function () { if (navDepth > 0) navDepth--; });
+  }
+
+  function goBack() {
+    if (navDepth > 0) history.back();
+    else go('#/', true);
+  }
+
+  function route() {
+    var prev = S.route;
+    S.route = parseHash();
+    if (sayTimer) { clearTimeout(sayTimer); sayTimer = null; }
+    Sp.stop();
+    S.speaking = null;
+    S.sayStage = null;
+    clearToast();
+
+    var changed = prev.name !== S.route.name || prev.word !== S.route.word;
+    if (changed && window.scrollTo) window.scrollTo(0, 0);
+
+    document.title = TITLE;
+    renderShell();
+
+    if (S.route.name === 'entry') {
+      openEntry(S.route.word);
       return;
     }
-    if (S.route.name !== 'search') { goBack(); return; }
-    if (S.speaking) { speech.stop(); S.speaking = null; S.sayStage = null; render(); }
-    return;
+
+    if (S.route.name === 'favorites') {
+      S.favorites = St.listFavorites();
+      S.favoritesQuery = '';
+    }
+    if (S.route.name === 'settings') {
+      S.favorites = St.listFavorites();
+    }
+
+    S.loading = false;
+    renderView();
+
+    if (S.route.name === 'settings') refreshCacheInfo();
+
+    if (S.route.name === 'search') {
+      var q = $('q');
+      if (q && !isCoarse() && (S.focusAfterRoute || changed || !q.value)) {
+        try { q.focus(); } catch (e) { /* yok say */ }
+      }
+    }
+    S.focusAfterRoute = false;
   }
 
-  /*
-   * Madde ekranındaki ipucu "<kbd>←</kbd> geri" yazıyordu ama ne sol ok ne
-   * Backspace hiçbir şey yapmıyordu — ipucu yalan söylüyordu. İkisi de geri
-   * götürür.
-   *
-   * `typing` kontrolü şart: arama alanında Backspace harf silmeli, gezinmemeli.
-   * (Arama ekranı hariç tutuluyor çünkü orada geri gidilecek yer yok.)
-   */
-  if (!typing && S.route.name !== 'search'
-      && (ev.key === 'ArrowLeft' || ev.key === 'Backspace')) {
-    ev.preventDefault();
-    goBack();
-    return;
+  /* ------------------------------------------------------------------ arama */
+
+  var indexLoad = { dir: null, waiters: [] };
+
+  function ensureIndex(cb) {
+    var dir = S.direction;
+    if (S.indexReadyDir === dir && Q.isReady()) { cb(null); return; }
+    if (indexLoad.dir === dir) { if (cb) indexLoad.waiters.push(cb); return; }
+    indexLoad.dir = dir;
+    indexLoad.waiters = cb ? [cb] : [];
+    L.loadIndex(dir, function (err, rows) {
+      if (indexLoad.dir !== dir) return; // yön bu arada değiştiyse eski yanıtı yok say
+      var waiters = indexLoad.waiters;
+      indexLoad = { dir: null, waiters: [] };
+      if (!err) {
+        Q.reset();
+        Q.build(rows);
+        S.indexReadyDir = dir;
+      }
+      for (var i = 0; i < waiters.length; i++) waiters[i](err);
+      if (!err && S.route.name === 'search' && !trim(S.query)) updateResultsHost();
+    });
   }
 
-  if (S.route.name !== 'search') return;
-  if (!S.results.length) return;
+  function updateSearch() {
+    var q = S.query;
+    var clr = document.querySelector('[data-act="clear"]');
+    if (clr) clr.style.visibility = q ? 'visible' : 'hidden';
 
-  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
-    ev.preventDefault();
-    const n = S.results.length;
-    S.cursor = ev.key === 'ArrowDown'
-      ? (S.cursor + 1) % n
-      : (S.cursor - 1 + n) % n;
-    render();
-    document.querySelector(`.result[data-idx="${S.cursor}"]`)
-      ?.scrollIntoView({ block: 'nearest' });
-    return;
+    if (!trim(q)) {
+      S.results = [];
+      S.loading = false;
+      updateResultsHost();
+      return;
+    }
+
+    if (S.indexReadyDir !== S.direction || !Q.isReady()) {
+      S.loading = true;
+      updateResultsHost();
+      ensureIndex(function (err) {
+        S.loading = false;
+        if (err) {
+          S.results = [];
+          updateResultsHost();
+          toast(err.message || 'Sözlük yüklenemedi.');
+          return;
+        }
+        S.results = Q.search(S.query, 30);
+        updateResultsHost();
+      });
+      return;
+    }
+
+    S.results = Q.search(q, 30);
+    updateResultsHost();
   }
 
-  if (ev.key === 'Enter') {
-    ev.preventDefault();
-    const pick = S.cursor >= 0 ? S.results[S.cursor] : S.results[0];
-    if (pick) openEntry(pick.w);
+  /* ------------------------------------------------------------------ madde */
+
+  function openEntry(word) {
+    if (!word) return;
+    S.loading = true;
+    S.entry = null;
+    S.cursor = -1;
+    if (S.route.name !== 'entry') S.route = { name: 'entry', word: word };
+    renderView();
+
+    L.lookup(word, S.direction, function (err, e) {
+      if (S.route.name !== 'entry' || S.route.word !== word) return;
+      if (err) {
+        S.loading = false;
+        S.entry = null;
+        renderView();
+        toast(err.message || 'Kelime yüklenemedi.');
+        return;
+      }
+      S.loading = false;
+      S.entry = e || null;
+      S.favorites = St.listFavorites();
+      renderView();
+      if (e) {
+        S.recent = St.pushRecent(word);
+        document.title = e.w + ' — Lumen';
+      } else {
+        document.title = TITLE;
+      }
+    });
   }
-}
 
-/* ------------------------------------------------------------------ başlat */
+  function goEntry(word) {
+    if (!word) return;
+    var target = '#/w/' + encodeURIComponent(word);
+    if (location.hash === target && S.route.name === 'entry' && S.route.word === word) {
+      openEntry(word);
+    } else {
+      go(target);
+    }
+  }
 
-async function boot() {
-  const app = document.querySelector('.app');
-  app.innerHTML = viewShell();
-  document.getElementById('view').innerHTML = viewSearch();
+  /* ------------------------------------------------------------------ telaffuz */
 
-  const s = await store.getAllSettings();
-  S.theme = s.theme;
-  S.direction = s.direction;
-  S.recent = s.recent || [];
-  applyTheme();
+  var sayTimer = null;
 
-  app.addEventListener('click', on);
-  app.addEventListener('input', onInput);
+  function doSay(word) {
+    if (sayTimer) { clearTimeout(sayTimer); sayTimer = null; }
+    if (S.speaking === word && S.sayStage === 'playing') {
+      Sp.stop();
+      S.speaking = null;
+      S.sayStage = null;
+      renderView();
+      return;
+    }
+    clearToast();
+    S.speaking = word;
+    S.sayStage = 'loading';
+    renderView();
 
-  /*
-   * Giriş ekranı, arama alanına dokunulduğu anda kapanır. `focusin` seçildi
-   * çünkü `focus` kabarmaz (bubble) — tek bir dinleyiciyle hem fare hem
-   * klavye (Tab, "/" kısayolu) hem mobil dokunuş yakalanıyor.
-   */
-  app.addEventListener('focusin', (ev) => {
-    if (ev.target && ev.target.id === 'q') collapseHero();
-  });
+    var lang = S.direction === 'en-tr' ? 'en' : 'tr';
+    var own = (S.entry && S.entry.w === word) ? S.entry.aud : null;
 
-  /*
-   * Boş alandan çıkınca kapak geri gelir.
-   *
-   * Kapak "boş ekran"ın hâli; alan boşken oradan ayrılmak yine o hâle
-   * dönmek demek. Yazarken değil — silip boş bırakmak (Backspace/Esc) alanı
-   * odakta tutar ve o anda kapak açmak, kullanıcı yazmayı sürdürecekken
-   * ekranı ayağının altından kaydırmak olurdu.
-   */
-  app.addEventListener('focusout', (ev) => {
-    if (!ev.target || ev.target.id !== 'q') return;
+    Sp.say(word, lang, own, function (res) {
+      if (S.speaking !== word) return;
+      if (res && res.ok) {
+        S.sayStage = 'playing';
+        renderView();
+        sayTimer = setTimeout(function () {
+          sayTimer = null;
+          if (S.speaking === word) {
+            S.speaking = null;
+            S.sayStage = null;
+            renderView();
+          }
+        }, 2600);
+      } else {
+        S.speaking = null;
+        S.sayStage = null;
+        renderView();
+        toast((res && res.text) || 'Telaffuz çalınamadı.', 'error', word);
+      }
+    });
+  }
 
-    /*
-     * `relatedTarget` doluysa odak uygulama İÇİNDEKİ başka bir denetime geçti
-     * — kullanıcı bir düğmeye basıyor demektir. O anda yeniden çizmemek şart:
-     * render() tüm görünümü değiştirdiği için düğme `mousedown` ile `mouseup`
-     * arasında DOM'dan düşüyor ve tıklama hiç gerçekleşmiyordu (ölçüldü:
-     * ana ekrandaki "Rastgele bir kelime" düğmesi sessizce ölüydü).
-     *
-     * Odak hiçbir yere gitmiyorsa (boş alana tıklama, sekmeyle çıkma) kapak
-     * geri gelir.
-     */
-    if (ev.relatedTarget) return;
+  /* ------------------------------------------------------------------ ayarlar */
 
-    // Yeniden çizim yok: sarmalayıcı zaten yerinde, sınıfı geri veriyoruz.
-    // Böylece kapanışla aynı geçiş (yukarı süzülme + marka belirme) çalışır.
-    if (heroEligible()) expandHero();
-  });
+  function setTheme(v) {
+    S.theme = St.setSetting('theme', v);
+    applyTheme();
+    renderView();
+  }
 
-  document.addEventListener('keydown', onKey);
-  window.addEventListener('hashchange', () => { route(); });
+  function setDirection(v, cb) {
+    if (v !== 'en-tr' && v !== 'tr-en') { if (cb) cb(); return; }
+    if (v !== S.direction) {
+      S.direction = St.setSetting('direction', v);
+      S.results = [];
+      S.query = '';
+      S.cursor = -1;
+      S.entry = null;
+      S.loading = false;
+      S.indexReadyDir = null;
+      Q.reset();
+      renderShell();
+      if (S.route.name === 'entry') {
+        go('#/');
+      } else {
+        renderView();
+      }
+      ensureIndex(function () { /* arka planda hazırla */ });
+    }
+    if (cb) cb();
+  }
 
-  /*
-   * Madde sayıları manifest'ten okunur, arama dizininden değil.
-   *
-   * `search.size()` yalnızca O ANKİ yönün dizinini sayıyor; ana ekranda
-   * "44.683 madde" yazıyordu, oysa sözlükte iki yön birlikte 105.750 madde var.
-   * Manifest iki yönü birden taşıyor ve dizin indirilmeden de okunabiliyor.
-   */
-  try {
-    const m = await dict.loadManifest();
-    S.counts = {
-      'en-tr': m?.dirs?.['en-tr']?.count || 0,
-      'tr-en': m?.dirs?.['tr-en']?.count || 0,
-    };
-  } catch { /* manifest yoksa sayı dizinden türetilir */ }
+  function removeCachePrefixes(cb) {
+    if (!(window.caches && window.caches.keys)) { cb(); return; }
+    try {
+      window.caches.keys().then(function (names) {
+        var jobs = [];
+        for (var i = 0; i < names.length; i++) {
+          if (names[i].indexOf('lumen-data-') === 0) jobs.push(window.caches['delete'](names[i]));
+        }
+        return Promise.all(jobs);
+      }).then(function () { cb(); }, function () { cb(); });
+    } catch (e) { cb(); }
+  }
 
-  // Dizin arka planda hazırlansın — ilk aramada bekleme olmasın
-  warmIndex();
+  function clearServiceWorkerData(cb) {
+    if (!(navigator.serviceWorker && navigator.serviceWorker.getRegistration)) { cb(); return; }
+    try {
+      navigator.serviceWorker.getRegistration().then(function (reg) {
+        try {
+          if (reg && reg.active) reg.active.postMessage({ type: 'clear-data-cache' });
+        } catch (e2) { /* yok say */ }
+        cb();
+      }, cb);
+    } catch (e) { cb(); }
+  }
 
-  await route();
-}
+  function clearOfflineCopy(cb) {
+    L.resetMemoryCache();
+    S.indexReadyDir = null;
+    Q.reset();
+    var left = 2;
+    function done() {
+      left--;
+      if (left <= 0) cb();
+    }
+    clearServiceWorkerData(done);
+    removeCachePrefixes(done);
+  }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', boot);
-} else {
-  boot();
-}
+  function refreshCacheInfo() {
+    var el = $('cacheinfo');
+    if (!el) return;
+    if (!(window.caches && window.caches.keys)) {
+      el.textContent = 'Bu tarayıcı çevrimdışı kopyayı desteklemiyor; sözlük her açılışta internetten gelir.';
+      return;
+    }
+    try {
+      window.caches.keys().then(function (names) {
+        var data = null;
+        for (var i = 0; i < names.length; i++) {
+          if (names[i].indexOf('lumen-data-') === 0) data = names[i];
+        }
+        if (!data) { el.textContent = 'Henüz çevrimdışı kopya yok'; return; }
+        return window.caches.open(data).then(function (c) { return c.keys(); });
+      }).then(function (keys) {
+        if (!keys) return;
+        el.textContent = keys.length + ' parça tarayıcı önbelleğinde';
+      })['catch'](function () { el.textContent = 'Hesaplanamadı'; });
+    } catch (e) { el.textContent = 'Hesaplanamadı'; }
+  }
 
-/* Service worker — çevrimdışı çalışma */
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register(new URL('../sw.js', import.meta.url))
-      .then((reg) => {
-        // Açılışta bir güncelleme denetimi daha: tarayıcı kendi kontrolünü
-        // yapar ama sekmeler arası farkları da yakalamak için açıkça istenir.
-        reg.update().catch(() => { /* çevrimdışıysa sorun değil */ });
-      })
-      .catch(() => { /* sw yoksa uygulama yine çalışır */ });
-  });
+  /* ------------------------------------------------------------------ olaylar */
 
-  /*
-   * Güncelleme sonrası yenileme index.html'deki satır içi betikte yapılır.
-   * Sebep: bu dosya da önbellekten (eski sürümüyle) gelebilir; index.html ise
-   * her gezinmede ağdan geldiği için her zaman günceldir.
-   */
-}
+  function attr(el, name) { return el.getAttribute ? el.getAttribute(name) : null; }
+
+  function findTarget(el, app) {
+    while (el && el !== app && el !== document) {
+      if (attr(el, 'data-act') || attr(el, 'data-open') || attr(el, 'data-route') || attr(el, 'data-set')) return el;
+      el = el.parentNode;
+    }
+    return null;
+  }
+
+  function onClick(ev) {
+    ev = ev || window.event;
+    var app = $('app');
+    var t = findTarget(ev.target || ev.srcElement, app);
+    if (!t) return;
+
+    var set = attr(t, 'data-set');
+    if (set) {
+      var val = attr(t, 'data-val');
+      if (set === 'theme') setTheme(val);
+      if (set === 'direction') setDirection(val);
+      return;
+    }
+
+    var routeName = attr(t, 'data-route');
+    if (routeName) {
+      go('#/' + routeName);
+      return;
+    }
+
+    var open = attr(t, 'data-open');
+    if (open) {
+      var wantDir = attr(t, 'data-dir');
+      if (wantDir && wantDir !== S.direction) {
+        setDirection(wantDir);
+      }
+      goEntry(open);
+      return;
+    }
+
+    var act = attr(t, 'data-act');
+    if (!act) return;
+
+    switch (act) {
+      case 'home':
+        if (S.route.name === 'search') {
+          var qh = $('q');
+          if (qh) { try { qh.focus(); } catch (e) { /* yok say */ } }
+        } else {
+          S.focusAfterRoute = true;
+          go('#/');
+        }
+        break;
+
+      case 'back':
+        goBack();
+        break;
+
+      case 'clear': {
+        S.query = '';
+        S.results = [];
+        S.cursor = -1;
+        var qc = $('q');
+        if (qc) qc.value = '';
+        updateSearch();
+        if (qc) { try { qc.focus(); } catch (e) { /* yok say */ } }
+        break;
+      }
+
+      case 'random': {
+        var w = Q.random ? Q.random() : null;
+        if (w) goEntry(w);
+        break;
+      }
+
+      case 'delrecent':
+        S.recent = St.removeRecent(attr(t, 'data-word'));
+        updateResultsHost();
+        var qd = $('q');
+        if (qd) { try { qd.focus(); } catch (e) { /* yok say */ } }
+        break;
+
+      case 'flip':
+        setDirection(S.direction === 'en-tr' ? 'tr-en' : 'en-tr');
+        break;
+
+      case 'theme': {
+        var order = ['auto', 'light', 'dark'];
+        var idx = order.indexOf(S.theme);
+        setTheme(order[(idx + 1) % order.length]);
+        break;
+      }
+
+      case 'say':
+      case 'retry':
+        doSay(attr(t, 'data-word'));
+        break;
+
+      case 'fav': {
+        var e = S.entry;
+        if (!e) break;
+        var on = St.toggleFavorite({
+          w: e.w,
+          dir: S.direction,
+          pos: (e.s && e.s[0] && e.s[0].pos) || '',
+          tr: (e.s && e.s[0] && e.s[0].tr) || []
+        });
+        S.favorites = St.listFavorites();
+        renderView();
+        toast(on ? '"' + e.w + '" favorilere eklendi.' : '"' + e.w + '" favorilerden çıkarıldı.', 'ok');
+        break;
+      }
+
+      case 'clearcache':
+        clearOfflineCopy(function () {
+          refreshCacheInfo();
+          toast('Çevrimdışı kopya silindi.', 'ok');
+        });
+        break;
+
+      case 'clearfav':
+        St.clearFavorites();
+        S.favorites = [];
+        renderView();
+        toast('Favoriler silindi.', 'ok');
+        break;
+
+      case 'clearrecent':
+        S.recent = St.clearRecent();
+        renderView();
+        toast('Son aramalar silindi.', 'ok');
+        break;
+    }
+  }
+
+  function onInput(ev) {
+    ev = ev || window.event;
+    var el = ev.target || ev.srcElement;
+    if (!el || !el.id) return;
+
+    if (el.id === 'q') {
+      S.query = el.value;
+      S.cursor = -1;
+      updateSearch();
+      return;
+    }
+    if (el.id === 'fq') {
+      S.favoritesQuery = el.value;
+      var host = $('fav-host');
+      if (host) host.innerHTML = favListHtml();
+    }
+  }
+
+  function keyName(ev) {
+    if (ev.key) {
+      if (ev.key === 'Esc') return 'Escape';
+      return ev.key;
+    }
+    var k = ev.keyCode || ev.which;
+    if (k === 27) return 'Escape';
+    if (k === 13) return 'Enter';
+    if (k === 38) return 'ArrowUp';
+    if (k === 40) return 'ArrowDown';
+    if (k === 37) return 'ArrowLeft';
+    if (k === 8) return 'Backspace';
+    if (k === 191) return '/';
+    if (k === 75) return 'k';
+    return '';
+  }
+
+  function scrollResultIntoView(el) {
+    if (!el || !el.getBoundingClientRect) return;
+    try {
+      var r = el.getBoundingClientRect();
+      var vh = window.innerHeight || document.documentElement.clientHeight;
+      var y = window.pageYOffset || document.documentElement.scrollTop || 0;
+      if (r.top < 0) window.scrollTo(0, y + r.top - 8);
+      else if (r.bottom > vh) window.scrollTo(0, y + r.bottom - vh + 8);
+    } catch (e) { /* yok say */ }
+  }
+
+  function onKey(ev) {
+    ev = ev || window.event;
+    var target = ev.target || ev.srcElement;
+    var tag = String((target && target.tagName) || '').toLowerCase();
+    var typing = tag === 'input' || tag === 'textarea';
+    var key = keyName(ev);
+
+    /* aramaya odakla */
+    if (!typing && (key === '/' || ((ev.metaKey || ev.ctrlKey) && String(key).toLowerCase() === 'k'))) {
+      if (ev.preventDefault) ev.preventDefault();
+      if (S.route.name !== 'search') {
+        S.focusAfterRoute = true;
+        go('#/');
+      }
+      setTimeout(function () {
+        var qf = $('q');
+        if (qf) { try { qf.focus(); } catch (e) { /* yok say */ } }
+      }, 30);
+      return;
+    }
+
+    if (key === 'Escape') {
+      if (typing && target.value) {
+        target.value = '';
+        onInput({ target: target });
+        return;
+      }
+      if (S.route.name !== 'search') { goBack(); return; }
+      if (S.speaking) {
+        Sp.stop();
+        S.speaking = null;
+        S.sayStage = null;
+        renderView();
+      }
+      return;
+    }
+
+    if (!typing && S.route.name !== 'search' && (key === 'ArrowLeft' || key === 'Backspace')) {
+      if (ev.preventDefault) ev.preventDefault();
+      goBack();
+      return;
+    }
+
+    if (S.route.name !== 'search') return;
+    if (!S.results.length) return;
+
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      if (ev.preventDefault) ev.preventDefault();
+      var n = S.results.length;
+      S.cursor = key === 'ArrowDown'
+        ? (S.cursor + 1) % n
+        : (S.cursor - 1 + n) % n;
+      updateResultsHost();
+      var selEl = document.querySelector('.result[data-idx="' + S.cursor + '"]');
+      scrollResultIntoView(selEl);
+      return;
+    }
+
+    if (key === 'Enter') {
+      if (ev.preventDefault) ev.preventDefault();
+      var pick = S.cursor >= 0 ? S.results[S.cursor] : S.results[0];
+      if (pick) goEntry(pick.w);
+    }
+  }
+
+  /* ------------------------------------------------------------------ başlat */
+
+  function loadCounts() {
+    L.loadManifest(function (err, m) {
+      if (err || !m) return;
+      var dirs = m.dirs || {};
+      S.counts = {
+        'en-tr': (dirs['en-tr'] && dirs['en-tr'].count) || 0,
+        'tr-en': (dirs['tr-en'] && dirs['tr-en'].count) || 0
+      };
+      if (S.route.name === 'search' && !trim(S.query)) updateResultsHost();
+    });
+  }
+
+  function boot() {
+    var app = $('app');
+    if (!app) return;
+    app.innerHTML = '<div id="top"></div>'
+      + '<div class="main" id="view"></div>'
+      + '<div id="toast"></div>'
+      + '<div class="statusbar">LUMEN v2.0 &middot; MIT &middot; [Ctrl+K] ara &middot; [Esc] geri</div>';
+
+    S.theme = St.getSetting('theme');
+    S.direction = St.getSetting('direction');
+    S.recent = St.getRecent();
+    applyTheme();
+    watchSystemTheme();
+
+    app.onclick = onClick;
+    document.onkeydown = onKey;
+    if (window.addEventListener) window.addEventListener('hashchange', route);
+
+    route();
+    loadCounts();
+    ensureIndex(function () { /* dizini arka planda hazırla */ });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+
+})();

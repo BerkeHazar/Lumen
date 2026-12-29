@@ -6,6 +6,7 @@
 
 <p align="center">
   İki yönlü Türkçe–İngilizce sözlük.<br>
+  Retro terminal arayüzü. Eski cihazlarda da açılır.<br>
   Tarayıcıda çalışır, sunucu istemez, hesap istemez, veri cihazdan çıkmaz.
 </p>
 
@@ -18,11 +19,12 @@
   <img alt="bağımlılık: 0" src="https://img.shields.io/badge/dependencies-0-3E9E70?style=flat-square">
   <img alt="çevrimdışı" src="https://img.shields.io/badge/offline-first-3E9E70?style=flat-square">
   <img alt="PWA" src="https://img.shields.io/badge/PWA-installable-3E9E70?style=flat-square">
+  <img alt="ES5 / eski cihaz" src="https://img.shields.io/badge/ES5-legacy%20uyumlu-3E9E70?style=flat-square">
 </p>
 
 <p align="center">
-  <img src="docs/preview.png" width="310" alt="Lumen — koyu tema">
-  <img src="docs/preview-light.png" width="310" alt="Lumen — açık tema">
+  <img src="docs/preview.png" width="310" alt="Lumen — yeşil ekran (koyu tema)">
+  <img src="docs/preview-light.png" width="310" alt="Lumen — kâğıt (açık tema)">
 </p>
 
 <p align="center">
@@ -30,7 +32,8 @@
 </p>
 
 - **Ara → bul → oku → kapat.** Oyunlaştırma yok; streak, XP, seviye, rozet yok.
-- **Çevrimdışı.** İlk açılıştan sonra ağ olmadan da çalışır.
+- **Retro terminal arayüzü.** Yeşil fosforlu ekran ve kâğıt teması; monospace yazı tipi, harici font yok.
+- **Eski cihaz dostu.** ES modülü, `fetch`, Promise, async/await, CSS değişkeni, flex ve grid yok. Internet Explorer 9+, eski Android ve eski Safari'de açılır; modern tarayıcıda service worker ile çevrimdışı da çalışır.
 - **Statik.** GitHub Pages'te barınır; backend, API anahtarı, veritabanı yok.
 - **Sıfır build.** Vite, webpack, npm kurulumu yok. Depoyu düzenle, kaydet, yayına gir.
 
@@ -39,7 +42,8 @@
 ## Hızlı başlangıç
 
 Depoyu klonla ve bir statik sunucu başlat. Dosya protokolüyle (`file://`)
-açılmaz — ES modülleri ve service worker origin ister.
+açma: sözlük verisi XMLHttpRequest ile göreli adresten okunur, tarayıcılar
+orada güvenlik kuralı uygular.
 
 ```bash
 git clone <depo-url> lumen
@@ -79,12 +83,21 @@ doğrular — ana veriye FreeDict alanı sızarsa test kırılır.
 
 `test-fresh.mjs` ayrı bir derde çare: tarayıcıyı temiz açan her test yeşil
 veriyordu, çünkü "yeni kelime gelmiyor" sorunu kodda değil **cihazdaki eski
-kopyada** oluyordu. Bu test kullanıcının durumunu birebir kurar: veri iner,
-IndexedDB'ye eski biçimde (etiketsiz) parça yazılır, sayfa yenilenir ve yeni
-kelime yine bulunmalıdır.
+kopyada** oluyordu. Bu test kullanıcının durumunu birebir kurar: service
+worker'ın veri önbelleğine (`lumen-data-*`) sahte/eski dizin ve parça yazılır,
+sayfa yenilenir ve ağ-öncelikli katman sayesinde gerçek veri gelmelidir.
+Sonra çevrimdışıyken arama ve maddenin yine çalıştığı doğrulanır.
 
-Toplam **182 kontrol** geçer (arama 19, arayüz 21, telaffuz 9, geçmiş 11,
-uç durumlar 66, tazelik 15, kapsam 41).
+Eski cihaz uyumunun sözdizimi denetimi (modül, `async`, `?.` kaçaklarını
+yakalar):
+
+```bash
+npx acorn --ecma5 js/app.js js/dict.js js/search.js js/speech.js js/store.js
+```
+
+Toplam **178 kontrol** geçer (arama 19, arayüz 21, telaffuz 9, geçmiş 11,
+uç durumlar 66, tazelik 11, kapsam 41). `test-coverage.mjs --ui` ayrıca 22
+arayüz kontrolü daha koşar.
 
 Tarayıcı testleri `http://127.0.0.1:8777` adresinde sunucu bekler. Playwright
 projenin bağımlılığı değildir (sıfır-build kuralı); kurulu olduğu yeri
@@ -115,11 +128,11 @@ Başka ayar gerekmez; iş akışı yayını kendisi yapar.
 3. Adres: `https://<kullanıcı>.github.io/<depo>/`
 
 **Yayın paketi.** İş akışı `dist/` klasörüne yalnızca çalışma zamanı
-dosyalarını kopyalar (`index.html`, `sw.js`, `css/`, `js/`, `vendor/`,
-`icons/`, `data/`). Önceden `path: .` veriliyordu; bu `.git` dizinini ve
+dosyalarını kopyalar (`index.html`, `manifest.webmanifest`, `sw.js`, `css/`,
+`js/`, `icons/`, `data/`). Önceden `path: .` veriliyordu; bu `.git` dizinini ve
 `tools/` altındaki geliştirme araçlarını da pakete koyuyordu.
 
-**Alt klasör uyumu.** Tüm yollar göreli (`./sw.js`, `import.meta.url`).
+**Alt klasör uyumu.** Tüm yollar göreli (`./sw.js`, `data/...`, `./js/...`).
 Site `kullanıcı.github.io/depo/` altında yayınlandığında da çalışır.
 
 **Lisanslar.** Yayınlanan site iki lisanslı veri taşır: `data/en-tr/` ve
@@ -137,31 +150,52 @@ geçerli.
 ## Dosya düzeni
 
 ```
-index.html               tek sayfa kabuğu; tema ilk boyamadan önce uygulanır
+index.html               tek sayfa kabuğu; klasik betikler, tema ilk boyamadan önce uygulanır
 manifest.webmanifest     PWA bildirimi
-sw.js                    service worker (stale-while-revalidate)
-css/stage.css            tüm stiller — tek dosya
-js/app.js                yönlendirme, görünümler, olaylar
-js/icons.js              elle çizilmiş ikon seti + marka işareti
-js/store.js              IndexedDB: ayarlar, favoriler, sözlük ve ses önbelleği
-js/dict.js               parçalı veri yükleme + madde birleştirme
-js/search.js             MiniSearch sarmalayıcısı + Türkçe harf katlaması
-js/speech.js             telaffuz: Wikimedia kaydı → tarayıcı sesi → hata
-vendor/                  gömülü kütüphaneler (offline ilk açılış CDN'e bağlı olamaz)
+sw.js                    service worker (kabuk: stale-while-revalidate, veri: ağ-öncelikli)
+css/retro.css            tüm stiller — tek dosya, CSS 2.1 uyumlu
 data/                    üretilmiş sözlük verisi
 tools/                   veri üretimi, testler, doğrulama betikleri
 icons/                   PWA ikonları
 docs/                    README görselleri (ekran görüntüleri)
 ```
 
-### Kütüphaneler neden gömülü
+`js/` altındaki dosyalar klasik (modülsüz) ES5 betikleridir; her biri kendi
+ad alanını `window.Lumen*` altına koyar:
 
-`vendor/` altındaki MiniSearch, idb-keyval ve wiktionary-sound CDN'den
-çekilmez. Uygulama çevrimdışı çalışmayı vaat ediyor; ilk açılışın üçüncü bir
-sunucuya bağlı olması bu vaadi bozar.
+| Dosya | Görev |
+|-------|-------|
+| `js/app.js` | yönlendirme, görünümler, olaylar (LumenDict/Search/Store/Speech'i kullanır) |
+| `js/search.js` | bağımsız arama motoru + Türkçe harf katlaması (`window.LumenSearch`, Node'da CommonJS) |
+| `js/dict.js` | XMLHttpRequest ile parçalı veri yükleme, madde birleştirme, FreeDict katmanı |
+| `js/store.js` | localStorage: ayarlar, favoriler, son aramalar (yoksa bellekte) |
+| `js/speech.js` | telaffuz: maddenin Wikimedia kaydı → tarayıcı sesi → hata |
 
-Lucide paket olarak eklenmedi (tree-shaking olmadan ~600 KB). Yerine gereken
-ikonlar `js/icons.js` içine satır içi SVG olarak çizildi.
+### Eski cihaz uyumu (legacy)
+
+Arayüz baştan ES5 ve CSS 2.1 ile yazıldı. Üçüncü taraf kütüphane kalmadı:
+MiniSearch, idb-keyval, wiktionary-sound ve vendor klasörü kaldırıldı.
+
+| Gereksinim | Eski sürüm | Retro sürüm |
+|-----------|-----------|------------|
+| Betik yükleme | `<script type="module">` (ES modülleri) | klasik `<script>` |
+| Dil | async/await, `?.`, şablon dizgeleri, Map/Set | ES5: `var`, `function`, dizgeler |
+| Ağ | `fetch` | `XMLHttpRequest` |
+| Depolama | IndexedDB + idb-keyval | `localStorage` (yoksa bellek) |
+| Düzen | flex, grid, CSS değişkenleri | blok, satır içi blok, float, gerçek tablo |
+| Yazı tipi | Google Fonts (3 aile) | sistemin monospace yazı tipi (`Courier New`), ağ isteği yok |
+| İkonlar | satır içi SVG seti | metin/simge düğmeler (`F`, `G`, `A`, `T`, `★`) |
+| Service worker | şart | isteğe bağlı (varsa çevrimdışı, yoksa çevrimiçi) |
+
+Hedef: Internet Explorer 9+, eski Android stok tarayıcısı, eski iOS Safari,
+Firefox 4+. Bu cihazlarda sözlük her açılışta internetten gelir (parçalar
+bellekte önbelleklenir). Modern tarayıcıda service worker devreye girer:
+kabuk önbellekten, sözlük verisi önce ağdan (çevrimdışıysa önbellekten) gelir.
+
+Harf duyarlılığı: `toLocaleLowerCase('tr')` eski tarayıcılarda güvenilir
+değildir; `İ→i`, `I→ı` eşlemesi elle yapılır. `String.normalize` yoksa aksan
+katlama adımı sessizce atlanır. `matchMedia`, `caches`, `serviceWorker` gibi
+API'ler kullanılmadan önce varlık kontrolünden geçer.
 
 ---
 
@@ -214,8 +248,10 @@ Bu yüzden ayrı ve başlıklı bir blok olarak gösterilirler ("Türkçe karş�
 Ayrıntı ve atıf: [`data/freedict/README.md`](data/freedict/README.md)
 
 Toplam 55 MB, harfe göre parçalı. Tarayıcı yalnızca aradığın harfin dosyasını
-indirir, IndexedDB'ye yazar, bir daha inmez. En büyük parça `en-tr/s.json`
-(4,9 MB); arama dizinleri `en-tr` 1,3 MB, `tr-en` 1,2 MB — ilk açılışta bir
+ister. Modern tarayıcıda service worker bu isteği ağ-öncelikli önbelleğe alır
+(çevrimdışıyken önbellekten döner); eski cihazda parça her açılışta ağdan
+gelir ve oturum boyunca bellekte kalır. En büyük parça `en-tr/s.json`
+(4,9 MB); arama dizinleri `en-tr` 1,3 MB, `tr-en` 1,2 MB — yön başına bir
 kez iner.
 
 ### Kapsam — ve neden bu kadar küçük
@@ -379,109 +415,69 @@ varsa gösterilir, yoksa İngilizce örnek tek başına sunulur.
 Sıralı üç adım; **sessiz yedek yok** — bir yöntem çalışmazsa kullanıcıya ne
 olduğu anlaşılır dille söylenir.
 
-1. **Wikimedia ses kaydı.** Maddenin kendi taşıdığı adresler önce denenir
-   (ağ turu gerekmez); yoksa Wiktionary üzerinden aranır. Amerikan aksanı
-   tercih edilir, toplu (LL-Q) kayıtlar elenir. Bulunan adres IndexedDB'ye
-   yazılır — Wikimedia hız sınırı koyuyor, her tıklamada iki ağ turu olmasın.
-2. **Tarayıcı konuşma sentezi.** Ses paketi kurulu değilse bu da bildirilir.
-3. **Hata.** Kırmızı bildirim: ne olduğu, "Tekrar dene", "Harici sözlükte aç".
+1. **Maddenin kendi ses kaydı.** Kaikki verisindeki `aud` adresleri
+   kullanılır (mp3 önce); ağ turu gerekmez. `Audio` nesnesi IE9'dan beri vardır.
+2. **Tarayıcı konuşma sentezi.** `speechSynthesis` varsa kelime okunur; ses
+   paketi yoksa bu da bildirilir. Eski cihazlarda çoğu zaman yoktur.
+3. **Hata.** Bildirim: ne olduğu, "Tekrar dene", "Harici sözlükte aç".
 
-`wiktionary-sound` yalnızca dosya bulucu olarak kullanılır. Paketin kendi
-önbelleği çalışmıyor, olmayan kelimede ham `TypeError` fırlatıyor ve ogg'a
-puan veriyor — üçü de burada düzeltildi (`js/speech.js` başındaki nota bak).
+`wiktionary-sound` paketi kaldırıldı (ES modülü, `fetch`, Promise ister).
+Eski cihazlar için uzaktan kayıt arama yapılmaz; maddenin kendi kaydı yoksa
+sıra doğrudan tarayıcı sesine geçer. O da yoksa sessiz başarısızlık olmaz,
+kullanıcıya söylenir.
 
 ---
 
-## Tasarım
+## Tasarım — retro terminal
 
-Yön: **Stage** — Bricolage Grotesque (başlık ve marka), Instrument Sans
-(arayüz), STIX Two Text (yalnızca fonetik).
+İki palet, tek stil dosyası (`css/retro.css`):
 
-Bricolage Grotesque üç eksenli değişken bir aile (opsz 12–96, wdth 75–100,
-wght 200–800). `opsz` ekseni sayesinde 62px'lik marka yazısı ile 13px'lik bir
-etiket aynı aileden geldiği hâlde farklı çizilir; başlıklarda ayrı punto ayarı
-gerekmez. **İtalik ekseni yok** — italic istenen yerlerde tarayıcı eğikleştirme
-uygular ve harfler biçimsizleşir, bu yüzden eski tasarımdaki üç italik kuralı
-kaldırıldı; ayrım ağırlık ve renkle yapılıyor.
+| Tema | Görünüm | Renkler |
+|------|---------|---------|
+| Koyu (varsayılan) | yeşil fosforlu ekran, tarama çizgileri | zemin `#06110a`, yazı `#8dffb0`, vurgu `#d6ffe2`, çizgi `#1e7a40` |
+| Açık | kâğıt üzerine baskı | zemin `#efe6cf`, yazı `#2b2416`, çizgi `#8a7a5c` |
 
-- **Radius 0.** Gölge yok; katman ayrımı hairline çizgiyle yapılır.
-- **Tek vurgu rengi:** yeşil `#3E9E70`.
-- **Monospace yok.** Fonetik IPA serif bir aileyle dizilir.
-- Fonetik için ayrı aile kullanılmasının nedeni: Bricolage Grotesque ve
-  Instrument Sans, IPA karakterlerinin yalnızca küçük bir bölümünü içeriyor
-  (`ɪ ɔ ː ɹ ʃ ˈ` yok). Bir fontu fonetik için seçmeden önce gerçek cmap
-  tablosu doğrulanır — `unicode-range` beyanı glif varlığını garanti etmez.
+- **Yazı tipi yok, ağ isteği yok.** Her yerde sistemin `Courier New` /
+  monospace ailesi kullanılır. Eski cihaz fontu indirmek zorunda kalmaz.
+- **Köşe yuvarlaklığı ve gölge yok.** Panel ayrımı çift çizgi (`3px double`),
+  noktalı satır ve ters video (açık zemin üzerine koyu yazı) ile yapılır.
+- **Metin arayüzü.** Yön düğmesi `EN>TR ⇄`, arama alanı `ARA>`, temizleme `X`,
+  üst çubuk `F` (favoriler), `G` (GitHub), `A` (ayarlar), `T` (tema).
+- **Yeni süsler isteğe bağlı.** Tarama çizgileri, `text-shadow` parıltısı,
+  yanıp sönen imleç ve `transition` yalnızca destekleyen tarayıcıda görünür;
+  eski tarayıcı bu satırları yok sayar, sayfa yine düzgün çalışır.
+- **Tablolu arama alanı.** `display: table-cell` eski tarayıcılarda `input`
+  ile bozulur; alan gerçek `<table>` ile kurulur.
 
-```bash
-pip install fonttools brotli
-python tools/check-fonts.py "Instrument Sans" "STIX Two Text"
-```
+### Ana ekran
 
-Yeni ikon gerekiyorsa `tools/make-icons.py` ile PWA ikonları aynı geometriden
-yeniden üretilir.
-
-### Giriş ekranı
-
-İlk açılışta sayfa boş: logo + "Lumen" kilidi ve arama çubuğu **dikey ortada**
-durur. Çubuğa dokunulunca (fare, Tab, `/` kısayolu, mobil dokunuş — hepsi
-`focusin` ile yakalanır) blok yukarı süzülür, marka söner, üst çubuktaki küçük
-marka yerini alır. Esc ve logoya basmak da kapatır.
-
-Geçiş `min-height` üzerinden yapılır (100dvh → 0), ayrı bir `translate` ile
-değil: translate kullanıldığında içeriğin gerçek konumu ile animasyonun konumu
-arasında kayma oluşuyordu.
-
-Kapak yalnızca **gerçekten ilk ekranda** görünür — geçmiş araması olan
-kullanıcıya her açılışta kapak göstermek, listeden önce bir tıklama daha
-istemek olurdu. `S.hero` bir kez `false` olduğunda oturum boyunca kapalı kalır.
-
-Kapanış `render()` ile değil sınıf kaldırarak yapılır: yeniden çizim arama
-alanını DOM'dan söküp yeniden kurar, odak ve imleç kaybolur, geçiş kesilir.
+Boş arama ekranı `+---+` çerçeveli terminal başlığı, madde sayısı (binlik
+ayraçlı), iki yönün dökümü, `[ RASTGELE KELİME > ]` düğmesi ve son aramaları
+gösterir. Yazarken yalnızca sonuç listesi tazelenir; arama alanı DOM'dan
+sökülüp yeniden kurulmaz, imleç ve odak kaybolmaz.
 
 ### Madde düzeni
 
-Madde ekranı **iki kolon**: solda iki dilli içerik (≈2/3), sağda kelimeye dair
-yan bilgi (≈1/3, 300px). Arama ekranı 720px tek kolonda kalır — orada geniş
-satır gözle takip edilemiyor. Kolon geçişi `.app.wide` sınıfıyla yapılır.
-
-Sol kolonda **iki ayrı panel** var, tek bir birleşik liste değil:
-
-| Panel | İçerik |
-|-------|--------|
-| İngilizce → Türkçe | anlam başına bir satır: tür etiketi + karşılıklar |
-| İngilizce tanımları | anlam başına bir satır: tür etiketi + tanım + örnek |
-
-Bu ayrımın nedeni ölçüm: **144.125 anlamın yalnızca 34.401'inde (%23,9) Türkçe
-karşılık var.** Anlam satırının yanına ikinci bir kolon koymak maddelerin
-%76'sında boş kolon bırakıyor, ekranın yarısı boş görünüyordu. İki panel
-düzeninde karşılığı olmayan anlam yalnızca tanım panelinde görünür; boşluk
-oluşmaz. Anlam eşleşmesi korunur — her satır tek bir anlamın karşılıklarıdır.
-
-Yoğunluk ölçüsü: satır dolgusu 4px, punto 13.5px, satır aralığı 1.45 →
-900px yükseklikte ~20 satır. Eski düzen (20px dolgu, tek kolon) aynı alanda
-3-4 satır gösteriyordu.
-
-Sağ kolon: heceleme, telaffuz, eş/zıt anlamlılar, ilgili terimler, türevler —
-hepsi satır içi ve virgülle ayrılmış. **Etimoloji yan panelde değil**, ızgaranın
-altında tam genişlikte: maddenin en uzun metni olduğu için yan panelde kalınca
-iki kolonun boyu eşitlenmiyordu.
+- Üstte başlık, yön etiketi, fonetik, heceleme, `(>) Dinle` ve favori yıldızı.
+- İki panel: **İngilizce → Türkçe** (anlam başına karşılıklar) ve **İngilizce
+  tanımları** (tanım + örnek). FreeDict karşılıkları ayrı `.wtr-group`
+  bloğunda, kaynak notuyla gelir.
+- Yan panelde heceleme, telaffuz, eş/zıt anlamlılar, ilgili terimler, türevler;
+  etimoloji altta tam genişlikte.
+- 760 px'ten geniş ekranda iki kolon (`float`), dar ekranda tek kolon. Medya
+  sorgusunu desteklemeyen eski tarayıcı tek kolon görür.
+- Çekimli biçimden gövdeye düşüldüyse `.stemnote` bunu söyler.
 
 ### Üst çubuk
 
-`[geri] Lumen  EN⇄TR …  favoriler  GitHub  ayarlar  tema`
+`[<] LUMEN  EN>TR ⇄  …  F  G  A  T`
 
-- **Marka tıklanabilir** (`data-act="home"`). Aramada sayfa yeniden çizilmez,
-  yalnızca arama alanına odaklanır — boşuna bir gezinme adımı "geri" düğmesini
-  kirletmesin diye.
-- **Yön düğmesi yalnızca arama ekranında.** Ayarlarda ve favorilerde karşılığı
-  olmayan bir denetim; yer kaplamaktan başka iş yapmıyordu.
-- **GitHub düğmesi favorilerin sağında.** Tek dolu ikon: marka işaretleri
-  çizgiye indirgendiğinde tanınmıyor. Bu yüzden 16 px — optik ağırlığı
-  1.4 px'lik çizgi ikonlarla dengelensin diye.
-- **Daralma sırası ölçülerek seçildi** (360/390/320 px): önce boşluklar
-  (14→8→6), sonra ikon kutusu (34→32), en son "Lumen" yazısı gizlenir.
-  İkonlar **asla sıkışmaz** — `flex: 0 0 auto` olmadan 34 px'lik hedef dar
-  ekranda 19 px'e düşüyordu, yani dokunulamaz hâle geliyordu.
+- Geri düğmesi yalnızca arama dışındaki ekranlarda görünür.
+- Yön düğmesi yalnızca arama ekranındadır; ayarlarda `EN → TR` / `TR → EN`
+  bölümlü düğmesi vardır.
+- Düğmeler en az 34 px genişliktedir (`min-width`), 320 px ekranda satır altına
+  kayarlar; yatay taşma olmaz.
+- Marka düğmesi her ekranda aramaya döndürür.
 
 ---
 
@@ -500,13 +496,17 @@ iki kolonun boyu eşitlenmiyordu.
 
 Bu projede birebir yaşanmış, tekrar düşmemek için not edilmiş noktalar:
 
-- **`node --check` yetmiyor.** `async` olmayan bir işleyicide `await`
-  kullanımını yakalamaz; tarayıcıda "Unexpected reserved word" olarak patlar ve
-  uygulama hiç açılmaz. Değişiklikten sonra `tools/test-ui.mjs` koşulur.
-- **idb-keyval aynı veritabanında ikinci store açamaz.** `createStore(db, s)`
-  yalnızca ilk çağrıda store yaratır. Her katman ayrı veritabanı alır:
-  `lumen-settings`, `lumen-favorites`, `lumen-dict`, `lumen-audio`.
-- **MiniSearch `id` alanı ister.** `idField: 'w'` ayarlanmazsa `addAll` hata verir.
+- **`node --check` eski cihaz uyumunu denetlemez.** Modern Node, `async`,
+  `?.`, `??`, modül sözdizimini kabul eder; bu kod eski tarayıcıda hiç açılmaz.
+  Değişiklikten sonra `npx acorn --ecma5 js/*.js` koşulur. `js/` altında
+  `import`/`export`, `let`/`const`, ok fonksiyonu, şablon dizgesi, `class`,
+  `for...of`, `Map`/`Set`, yayma operatörü kullanılmaz.
+- **ES5'te `toLocaleLowerCase('tr')` güvenilir değil.** Eski tarayıcı yerel
+  ayarı yok sayar; `İ` yanlış küçülür. `js/search.js` ve `js/app.js` içindeki
+  `trLower`/`fold` harfleri elle eşler (`İ→i`, `I→ı`).
+- **`display: table-cell` + `input` bozuk.** Arama alanı önce table-cell ile
+  kuruldu; Chromium'da alan satırlara bölündü (temizleme düğmesi alt satıra
+  düştü). Alan gerçek `<table>` ile kuruldu.
 - **`/[ſƿǽ]/i` tuzağı.** Harf duyarsız bayrakla `ſ` (U+017F) normal "s" ile
   eşleşir. Karakter sınıfı ayrı ve bayraksız çalıştırılır.
 - **Service worker sürümü.** Stale-while-revalidate kullanıldığı için kabuk
@@ -521,9 +521,11 @@ Bu projede birebir yaşanmış, tekrar düşmemek için not edilmiş noktalar:
   bağlantısıyla doğrudan giren kullanıcının tarayıcı geçmişinde uygulamaya ait
   adım yoktur ama `history.length` yine de > 1 olur; `history.back()` kullanıcıyı
   uygulamadan çıkarır. Uygulama içi gezinme derinliği ayrıca sayılır.
-- **Sözlük verisi iki katmanda önbelleklenir.** IndexedDB (uygulama) ve service
-  worker'ın HTTP önbelleği. Önbellek temizliği ikisini birden boşaltmazsa
-  kullanıcı yeri boşaltamaz — `sw.js`'e `clear-data-cache` mesajı gönderilir.
+- **Sözlük verisi iki yerde tutulur.** Service worker'ın HTTP önbelleği
+  (`lumen-data-*`) ve uygulamanın bellek önbelleği (`js/dict.js`). Ayarlardaki
+  "Temizle" ikisini birden boşaltır: `sw.js`'e `clear-data-cache` mesajı
+  gönderilir, `lumen-data-*` önbellekleri silinir, bellek sıfırlanır. Yalnızca
+  biri boşaltılırsa kullanıcı yeri boşaltamaz.
 - **Playwright'ta `page.goto` aynı adrese gitmek sayfayı yeniden yüklemez.**
   Temiz bir açılış gereken testte `page.reload()` kullanılmalı; aksi hâlde
   uygulamanın bellekteki durumu korunur ve test yanlış sonuç verir.
@@ -533,22 +535,20 @@ Bu projede birebir yaşanmış, tekrar düşmemek için not edilmiş noktalar:
 - **"Kelime yok" şikâyeti tek tek maddelere bakarak doğrulanamaz.** Ölçüt,
   sık kullanılan kelimelerin ne kadarının sözlükte olduğudur. Kapsam ölçümü
   (`tools/test-coverage.mjs`) yapılmadan bu sorun görünmez — nitekim görünmedi.
-- **Önbellek adları sürümlenir.** `lumen-shell-v10`, `lumen-data-v3`. Veri
+- **Önbellek adları sürümlenir.** `lumen-shell-v15`, `lumen-data-v3`. Veri
   şeması değişince `DATA_VERSION` artırılmazsa eski parçalar sessizce servis
   edilmeye devam eder; her kabuk güncellemesinde artırılırsa 55 MB boşuna
-  yeniden iner.
-- **IndexedDB parçaları ETİKETLİ saklanır — asıl tuzak buydu.** Parçalar
-  `${dir}/${harf}` anahtarıyla duruyordu, yani sürümsüzdü. Veri yeniden
-  derlendiğinde uygulama ağa hiç gitmiyor, cihazdaki eski kopyayı okuyordu;
-  yeni kelimeler **hiçbir zaman** görünmüyordu ve her test yeşil veriyordu
-  (testler temiz tarayıcı açtığı için). Artık anahtar `d<manifest.generated>`
-  etiketini taşır: veri tazelenince anahtar değişir, eski kayıt okunmaz ve
-  arka planda silinir. `tools/test-fresh.mjs` bunu kilitler.
-- **Manifest ve parçalar aynı eski nesilden gelirse etiket hiç değişmez.**
-  Bu yüzden `cache: 'no-cache'` taşıyan veri istekleri service worker'da
-  ağ-önce yapılır (`fresh()`), diğerleri stale-while-revalidate kalır.
-  Koşullu istek sayesinde değişmemiş dosya için yalnızca 304 döner, gövde
-  yeniden inmez.
+  yeniden iner. Kabuk dosya listesi (`SHELL_ASSETS`) değişince `VERSION` artar.
+- **Sözlük verisi her zaman AĞ-ÖNCELİKLİ — asıl tuzak buydu.** Eski cihazlar
+  `fetch` kullanmadığı için `XMLHttpRequest` ile gelir ve `cache: 'no-cache'`
+  taşımaz. Veri katmanında ayrım yapılamaz; bu yüzden `sw.js` `/data/`
+  isteklerini koşulsuz `fresh()` ile (ağ önce, olmazsa önbellek) karşılar.
+  Stale-while-revalidate yalnızca uygulama kabuğunda kalır. Önbellekteki eski
+  ya da bozuk kopya çevrimiçiyken asla kazanamaz; `tools/test-fresh.mjs`
+  önbelleği sahte veriyle bozup bunu kilitler.
+- **Veri önbelleğini `clear-data-cache` ile temizle.** `fresh()` çevrimdışıyken
+  önbelleği döndürdüğü için, yalnızca bellek temizlenirse kullanıcı çevrimdışı
+  kalınca eski parçaları geri görür.
 - **Güncelleme sonrası yenileme `index.html`'de yapılır, `app.js`'te değil.**
   `app.js` de önbellekten eski sürümüyle gelebilir; `index.html` ise her
   gezinmede ağdan geldiği için her zaman günceldir. Satır içi betik yeni
@@ -564,10 +564,10 @@ Bu projede birebir yaşanmış, tekrar düşmemek için not edilmiş noktalar:
   ölçüm: 900 px kaydırmadan sonra ayarlar 352 px'te. Rota değişince
   `window.scrollTo(0, 0)` çağrılır; **aynı rotada** yeniden çizimde (tema,
   favori) konum korunur.
-- **`flex` öğeleri sessizce sıkışır.** Başlığa dördüncü ikon eklenince 320 px'te
-  `.ibtn` 34 px'ten 19 px'e indi: dokunma hedefi kayboldu, taşma da vardı.
-  `flex: 0 0 auto` + ölçülmüş daralma sırası gerekir; varsayılan davranış
-  "sığdırmak" için küçültmektir.
+- **Başlık düğmeleri sıkışmasın.** `.ibtn` sınıfı `min-width: 34px` taşır ve
+  `flex` kullanılmaz; düğmeler 320 px'te satır altına kayar, yatay taşma
+  olmaz (`.topbar { white-space: nowrap; overflow: hidden; }`, `.tb-right`
+  sağa yüzer). Dokunma hedefi 32 px'in altına inmemelidir.
 - **GPL'li veriyi ayrı dosyada tut.** FreeDict (GPL-2.0+) ile Wiktionary
   (CC BY-SA 4.0) tek dosyada birleştirilirse lisanslar uyumsuz olur. Ayrı
   dosyalar + çalışma anında birleştirme = GPLv2 §2 "mere aggregation".

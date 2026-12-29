@@ -2,15 +2,16 @@
 /**
  * test-search.mjs — arama katmanı için duman testi.
  *
- * Tarayıcı gerektirmez: search.js yalnızca MiniSearch kullanır, tarayıcı API'si
- * yoktur. Gerçek sözlük dizini yüklenip sorgular denenir.
+ * Tarayıcı gerektirmez: search.js eski tarayıcılar için ES5 yazılmış bağımsız
+ * bir arama motorudur (MiniSearch kaldırıldı), tarayıcı API'si yoktur.
+ * Gerçek sözlük dizini yüklenip sorgular denenir.
  *
  * Kullanım:  node tools/test-search.mjs
  */
 
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import * as search from '../js/search.js';
+import search from '../js/search.js';   // CommonJS (ES5 dosya)
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 

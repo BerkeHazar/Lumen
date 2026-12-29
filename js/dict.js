@@ -1,364 +1,319 @@
 /**
- * dict.js — sözlük verisi katmanı
+ * dict.js — sözlük verisi katmanı (XHR, ES5)
  *
- * Neden iki katmanlı:
- *   Tam sözlük on binlerce madde ve onlarca megabayt. Tarayıcıya tek seferde
- *   indirilemez. Bu yüzden veri ikiye ayrılır:
+ * Eski cihazlarda fetch/Promise yoktur; XMLHttpRequest her yerde vardır.
+ * Veri iki katmanlıdır ve bu yapı korunur:
  *
- *     index.json   : tüm kelimelerin kısa listesi (kelime, tür, ilk karşılık)
- *                    arama için bir kez indirilir
- *     <harf>.json  : o harfe ait tam maddeler; yalnızca açılan kelime için iner
+ *   data/<dir>/index.json   tüm kelimelerin kısa listesi (arama için bir kez)
+ *   data/<dir>/<harf>.json  o harfin tam maddeleri (yalnızca açılan kelime)
+ *   data/freedict/<harf>.json  ikinci kaynak: GPL-2.0+, ayrı dosyalar
  *
- *   İndirilen parçalar IndexedDB'ye yazılır, bir daha inmez. Böylece uygulama
- *   ilk kullanımdan sonra çevrimdışı da çalışır.
+ * Kalıcı önbellek uygulamada DEĞİL, tarayıcıdadır: modern tarayıcıda service
+ * worker veri isteklerini ağ-öncelikli önbelleğe alır; eski tarayıcıda
+ * sözlük her açılışta ağdan gelir (bellekte oturum boyunca kalır).
  *
- * Yol kuralı:
- *   Tüm yollar modül konumuna göre çözülür (import.meta.url). GitHub Pages'te
- *   site bir alt klasörde yayınlandığında da doğru çalışır.
+ * Lisans kuralı korunur: Wiktionary (CC BY-SA 4.0) ile FreeDict (GPL-2.0+)
+ * hiçbir dosyada birleşmez; yalnızca bellekte, madde gösterilirken bir araya
+ * gelir (GPLv2 §2 "mere aggregation").
  */
+(function (root) {
+  'use strict';
 
-import { getChunk, putChunk, pruneDictCache } from './store.js';
+  var manifest = null;
+  var indexes = {};
+  var chunks = {};
+  var freeDicts = {};
 
-const DATA = new URL('../data/', import.meta.url);
+  var TR_FOLD = {
+    'ç': 'c', 'Ç': 'c', 'ğ': 'g', 'Ğ': 'g', 'ı': 'i', 'I': 'i', 'İ': 'i',
+    'ö': 'o', 'Ö': 'o', 'ş': 's', 'Ş': 's', 'ü': 'u', 'Ü': 'u'
+  };
 
-/** Türkçe harfleri ASCII'ye indirger — parça adlarıyla eşleşmek için. */
-const TR_FOLD = { ç: 'c', Ç: 'c', ğ: 'g', Ğ: 'g', ı: 'i', I: 'i', İ: 'i', ö: 'o', Ö: 'o', ş: 's', Ş: 's', ü: 'u', Ü: 'u' };
-
-export function chunkOf(word) {
-  const first = String(word || '').trim().charAt(0);
-  if (!first) return '_';
-  const folded = (TR_FOLD[first] || first).toLowerCase();
-  return /[a-z]/.test(folded) ? folded : '_';
-}
-
-/* ------------------------------------------------------------------ getirme */
-
-async function fetchJson(url) {
-  const res = await fetch(url, { cache: 'no-cache' });
-  if (!res.ok) {
-    const err = new Error(`Veri alınamadı (${res.status})`);
-    err.status = res.status;
-    throw err;
+  /** Türkçe harfleri ASCII'ye indirger — parça adlarıyla eşleşmek için. */
+  function chunkOf(word) {
+    var first = String(word == null ? '' : word).replace(/^\s+|\s+$/g, '').charAt(0);
+    if (!first) return '_';
+    var folded = (TR_FOLD[first] || first).toLowerCase();
+    return /[a-z]/.test(folded) ? folded : '_';
   }
-  return res.json();
-}
 
-/* ------------------------------------------------------------------ manifest */
+  function trLower(s) {
+    return String(s == null ? '' : s).replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase();
+  }
 
-let _manifest = null;
+  function hasOwn(o, k) {
+    return Object.prototype.hasOwnProperty.call(o, k);
+  }
 
-export async function loadManifest() {
-  if (_manifest) return _manifest;
-  _manifest = await fetchJson(new URL('manifest.json', DATA));
-  return _manifest;
-}
+  function copy(o) {
+    var c = {};
+    for (var k in o) if (hasOwn(o, k)) c[k] = o[k];
+    return c;
+  }
 
-/* ------------------------------------------------------ önbellek etiketi */
+  /* ---------------------------------------------------------------- getirme */
 
-/*
- * Cihazdaki parçalar manifest'in üretim zamanıyla etiketlenir.
- *
- * Neden gerekli: parçalar IndexedDB'de sabit anahtarla duruyordu. Veri yeniden
- * derlendiğinde (yeni kelimeler, düzeltilmiş çeviriler) uygulama ağa hiç
- * gitmiyor, eski kopyayı okuyordu — kullanıcı yeni maddeyi hiç görmüyordu.
- * Artık veri tazelenince etiket de değişir: eski parçalar okunmaz, yenisi iner.
- */
-let _tag = null;
+  function getJson(url, cb) {
+    var xhr;
+    try { xhr = new XMLHttpRequest(); }
+    catch (e) { cb(new Error('Bu tarayıcı veri isteyemiyor.')); return; }
+    try { xhr.open('GET', url, true); } catch (e2) { cb(e2); return; }
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        var data;
+        try { data = JSON.parse(xhr.responseText); }
+        catch (e3) { cb(new Error('Sunucu geçersiz veri döndürdü.')); return; }
+        cb(null, data);
+      } else {
+        var err = new Error('Veri alınamadı (' + (xhr.status || 'bağlantı yok') + ').');
+        err.status = xhr.status;
+        cb(err);
+      }
+    };
+    try { xhr.send(); } catch (e4) { cb(e4); }
+  }
 
-export async function dataTag() {
-  if (_tag) return _tag;
-  try {
-    const m = await loadManifest();
-    const g = String(m.generated || '');
-    if (g) _tag = 'd' + g.replace(/[^0-9A-Za-z]/g, '');
-  } catch { /* manifest yoksa etiketsiz devam — çevrimdışı ilk açılış */ }
-  return _tag || 'd0';
-}
+  /* ---------------------------------------------------------------- manifest */
 
-let _pruned = false;
+  function loadManifest(cb) {
+    if (manifest) { cb(null, manifest); return; }
+    getJson('data/manifest.json', function (err, m) {
+      if (err) { cb(err); return; }
+      manifest = m || {};
+      cb(null, manifest);
+    });
+  }
 
-/** Eski etiketli parçaları bir kez, arka planda siler. */
-async function pruneOnce() {
-  if (_pruned) return;
-  _pruned = true;
-  try {
-    const tags = [await dataTag(), await freeDictTag()];
-    const n = await pruneDictCache(tags);
-    if (n) console.info(`[lumen] ${n} eski sözlük parçası silindi`);
-  } catch { /* temizlik başarısız olsa da arama çalışır */ }
-}
+  /* ------------------------------------------------------- dizin (arama) */
 
-/* ------------------------------------------------------- dizin (arama listesi) */
+  function loadIndex(dir, cb) {
+    if (indexes[dir]) { cb(null, indexes[dir]); return; }
+    getJson('data/' + dir + '/index.json', function (err, raw) {
+      if (err) {
+        var e = new Error('Sözlük dizini yüklenemedi. Bağlantını kontrol et.');
+        e.offline = true;
+        cb(e);
+        return;
+      }
+      var rows = [];
+      for (var i = 0; i < raw.length; i++) {
+        var r = raw[i];
+        if (Object.prototype.toString.call(r) === '[object Array]') {
+          rows.push({ w: r[0], pos: r[1] || '', tr: r[2] || '' });
+        } else if (r && r.w) {
+          rows.push({ w: r.w, pos: r.pos || '', tr: r.tr || '' });
+        }
+      }
+      indexes[dir] = rows;
+      cb(null, rows);
+    });
+  }
 
-const _indexCache = new Map();   // dir -> { words: [...], built: bool }
+  /* ------------------------------------------------------------ tam madde */
 
-/**
- * Arama dizinini yükler. Önbellekte varsa oradan, yoksa ağdan.
- * Dönen değer: [{ w, pos, tr }]
- */
-export async function loadIndex(dir) {
-  if (_indexCache.has(dir)) return _indexCache.get(dir);
-
-  const tag = await dataTag();
-
-  // 1) kalıcı önbellek (yalnızca güncel etiket)
-  let rows = await getChunk(dir, 'index', tag);
-
-  // 2) yoksa indir ve sakla
-  if (!rows) {
-    try {
-      const raw = await fetchJson(new URL(`${dir}/index.json`, DATA));
-      rows = raw;
-      await putChunk(dir, 'index', rows, tag);
-    } catch (e) {
-      // ağ yok ve önbellek boş — kullanıcıya bildirilecek
-      const err = new Error('Sözlük dizini yüklenemedi ve cihazda kopyası yok.');
-      err.offline = true;
-      err.cause = e;
-      throw err;
+  function mergeEntries(a, b) {
+    var i, k, j;
+    for (i = 0; i < (b.s || []).length; i++) {
+      var s = b.s[i];
+      var exists = false;
+      for (j = 0; j < (a.s || []).length; j++) {
+        if (a.s[j].pos === s.pos && a.s[j].def === s.def) { exists = true; break; }
+      }
+      if (!exists) { if (!a.s) a.s = []; a.s.push(s); }
     }
-  }
-
-  const out = rows.map((r) => (Array.isArray(r) ? { w: r[0], pos: r[1] || '', tr: r[2] || '' } : r));
-  _indexCache.set(dir, out);
-  pruneOnce();          // arka planda: eski etiketli / etiketsiz parçalar
-  return out;
-}
-
-/* --------------------------------------------------------------- tam madde */
-
-const _chunkCache = new Map();   // `${dir}/${letter}` -> Map(word -> entry)
-
-/**
- * Bir harfin tam maddelerini yükler. Önce IndexedDB, sonra ağ.
- * Dönen değer: Map(word -> entry)
- */
-export async function loadChunk(dir, letter) {
-  const key = `${dir}/${letter}`;
-  if (_chunkCache.has(key)) return _chunkCache.get(key);
-
-  let rows = await getChunk(dir, letter, await dataTag());
-
-  if (!rows) {
-    const raw = await fetchJson(new URL(`${dir}/${letter}.json`, DATA));
-    rows = raw;
-    await putChunk(dir, letter, rows, await dataTag());
-  }
-
-  const map = new Map();
-  for (const e of rows) {
-    if (!e || !e.w) continue;
-    // Aynı kelimenin farklı türleri ayrı kayıt olabilir; birleştir.
-    //
-    // DİKKAT: önce set edip sonra get etmek birleştirmeyi erişilemez kılar —
-    // get her zaman az önce yazılan kaydı döndürür, yani `prev === e` olur ve
-    // ikinci kayıt birincisini sessizce ezer. Önce bakılır, sonra yazılır.
-    const prev = map.get(e.w);
-    if (prev) mergeEntries(prev, e);
-    else map.set(e.w, e);
-  }
-  _chunkCache.set(key, map);
-  return map;
-}
-
-/** Aynı kelimenin iki kaydını tek maddede birleştirir. */
-function mergeEntries(a, b) {
-  for (const s of b.s || []) if (!a.s.some((x) => x.pos === s.pos && x.def === s.def)) a.s.push(s);
-  for (const k of ['syn', 'ant', 'rel', 'der']) {
-    if (b[k]) a[k] = [...new Set([...(a[k] || []), ...b[k]])];
-  }
-  if (!a.ipa && b.ipa) a.ipa = b.ipa;
-  if (!a.aud && b.aud) a.aud = b.aud;
-  if (!a.ety && b.ety) a.ety = b.ety;
-  if (!a.syl && b.syl) a.syl = b.syl;
-}
-
-/* ------------------------------------------------- ikinci katman (FreeDict) */
-
-/*
- * FreeDict eng-tur AYRI bir eserdir ve **GPL-2.0+** lisanslıdır
- * (bkz. data/freedict/LICENSE). Ana veri Wiktionary'den ve CC BY-SA 4.0.
- *
- * İkisi HİÇBİR dosyada birleştirilmez. Bir araya gelmeleri yalnızca burada,
- * çalışma anında, bellekte olur — GPLv2 §2'deki "mere aggregation" hükmü
- * tam olarak bunu kapsar: ayrı eserlerin aynı ortamda bulunması diğerini
- * kendi lisansına çekmez.
- *
- * Katman tembel yüklenir: yalnızca bir maddenin hiç Türkçe karşılığı yoksa
- * ya da madde ana sözlükte hiç yoksa indirilir.
- */
-const FREEDICT = new URL('../data/freedict/', import.meta.url);
-const _fdCache = new Map();     // harf -> nesne | null
-
-/* FreeDict parçaları da kendi manifest'inin üretim zamanıyla etiketlenir. */
-let _fdTag = null;
-
-async function freeDictTag() {
-  if (_fdTag) return _fdTag;
-  try {
-    const res = await fetch(new URL('manifest.json', FREEDICT), { cache: 'no-cache' });
-    if (res.ok) {
-      const g = String((await res.json()).generated || '');
-      if (g) _fdTag = 'f' + g.replace(/[^0-9A-Za-z]/g, '');
+    var keys = ['syn', 'ant', 'rel', 'der'];
+    for (k = 0; k < keys.length; k++) {
+      var key = keys[k];
+      if (!b[key]) continue;
+      var merged = (a[key] || []).slice();
+      for (i = 0; i < b[key].length; i++) {
+        if (merged.indexOf(b[key][i]) < 0) merged.push(b[key][i]);
+      }
+      a[key] = merged;
     }
-  } catch { /* manifest yoksa etiketsiz devam */ }
-  return _fdTag || 'f0';
-}
+    if (!a.ipa && b.ipa) a.ipa = b.ipa;
+    if (!a.aud && b.aud) a.aud = b.aud;
+    if (!a.ety && b.ety) a.ety = b.ety;
+    if (!a.syl && b.syl) a.syl = b.syl;
+  }
 
-async function loadFreeDict(letter) {
-  if (_fdCache.has(letter)) return _fdCache.get(letter);
+  function loadChunk(dir, letter, cb) {
+    var key = dir + '/' + letter;
+    if (chunks[key]) { cb(null, chunks[key]); return; }
+    getJson('data/' + dir + '/' + letter + '.json', function (err, rows) {
+      if (err) { cb(err); return; }
+      var byWord = {}, byLower = {};
+      for (var i = 0; i < rows.length; i++) {
+        var e = rows[i];
+        if (!e || !e.w) continue;
+        if (hasOwn(byWord, e.w)) mergeEntries(byWord[e.w], e);
+        else byWord[e.w] = e;
+        var low = trLower(e.w);
+        if (!hasOwn(byLower, low)) byLower[low] = byWord[e.w];
+      }
+      var chunk = { byWord: byWord, byLower: byLower };
+      chunks[key] = chunk;
+      cb(null, chunk);
+    });
+  }
 
-  const tag = await freeDictTag();
-  let obj = await getChunk('freedict', letter, tag);
+  function findIn(dir, word, cb) {
+    loadChunk(dir, chunkOf(word), function (err, chunk) {
+      if (err) { cb(err); return; }
+      var hit = hasOwn(chunk.byWord, word) ? chunk.byWord[word] : null;
+      if (!hit) {
+        var low = trLower(word);
+        if (hasOwn(chunk.byLower, low)) hit = chunk.byLower[low];
+      }
+      cb(null, hit || null);
+    });
+  }
 
-  if (!obj) {
-    try {
-      const res = await fetch(new URL(`${letter}.json`, FREEDICT), { cache: 'no-cache' });
-      if (!res.ok) { _fdCache.set(letter, null); return null; }
-      obj = await res.json();
-      await putChunk('freedict', letter, obj, tag);
-    } catch {
-      _fdCache.set(letter, null);
-      return null;
+  /* ------------------------------------------------- ikinci katman (FreeDict) */
+
+  function loadFreeDict(letter, cb) {
+    if (hasOwn(freeDicts, letter)) {
+      cb(null, freeDicts[letter]);
+      return;
     }
+    getJson('data/freedict/' + letter + '.json', function (err, obj) {
+      if (err) { freeDicts[letter] = null; cb(null, null); return; }
+      freeDicts[letter] = obj || null;
+      cb(null, freeDicts[letter]);
+    });
   }
 
-  _fdCache.set(letter, obj);
-  return obj;
-}
-
-/** FreeDict'teki Türkçe karşılıklar; yoksa null. */
-async function freeDictTr(w) {
-  const obj = await loadFreeDict(chunkOf(w));
-  if (!obj) return null;
-  const hit = obj[w.toLowerCase()];
-  return hit && hit.length ? hit : null;
-}
-
-/**
- * Maddenin hiç Türkçe karşılığı yoksa FreeDict katmanından ekler.
- *
- * Madde zaten Türkçe taşıyorsa DOKUNULMAZ: FreeDict çevirilerinin anlam
- * etiketi yok, var olan bir maddenin altına dizilirlerse yanlış tanımın
- * altına düşerler. Yalnızca boşluğu doldururlar.
- */
-async function withFreeDict(e) {
-  if ((e.s || []).some((s) => s.tr && s.tr.length)) return e;
-  const tr = await freeDictTr(e.w);
-  return tr ? { ...e, wtr: tr } : e;
-}
-
-/* ------------------------------------------------------------------ arama */
-
-/**
- * İngilizce çekim eklerini soyarak olası gövdeyi (lemma) üretir.
- *
- * Neden gerekli: Wiktionary madde başlarını (lemma) taşır; çekimli biçimlerin
- * çoğu ya hiç madde değildir ya da çevirisizdir. Ölçüm — ilk 10.000 sıklıkta
- * eksik olan 5.175 kelimenin 2.157'si çekimli biçim:
- *   books→book, years→year, items→item, systems→system, made→make,
- *   said→say, using→use, pages→page, prices→price, women→woman.
- * Bu adım kapsamı %48,3'ten %69,8'e çıkarıyor (ilk 10.000 sıklık).
- *
- * Sıra önemli: uzun ekler önce denenir, yoksa "boxes" için "-s" kuralı
- * "boxe" üretir ve doğru gövde ("box") hiç denenmez.
- */
-function enStems(w) {
-  const out = [];
-  const low = w.toLowerCase();
-  const push = (s) => { if (s.length >= 2 && s.toLowerCase() !== low && !out.includes(s)) out.push(s); };
-
-  if (low.endsWith('ies')) push(w.slice(0, -3) + 'y');
-  if (low.endsWith('ied')) push(w.slice(0, -3) + 'y');
-  if (low.endsWith('es')) { push(w.slice(0, -2)); push(w.slice(0, -1)); }
-  if (low.endsWith('s')) push(w.slice(0, -1));
-  if (low.endsWith('est')) push(w.slice(0, -3));
-  if (low.endsWith('ed')) { push(w.slice(0, -2)); push(w.slice(0, -2) + 'e'); push(w.slice(0, -1)); }
-  if (low.endsWith('ing')) { push(w.slice(0, -3)); push(w.slice(0, -3) + 'e'); }
-  if (low.endsWith('er')) { push(w.slice(0, -2)); push(w.slice(0, -2) + 'e'); push(w.slice(0, -1)); }
-
-  // çift ünsüz kırpma: running → run, planned → plan
-  const dbl = low.match(/^(.*?)([bcdfglmnprt])\2(ed|ing)$/);
-  if (dbl) push(w.slice(0, dbl[1].length) + dbl[2]);
-
-  return out;
-}
-
-/** Bir harf parçasında birebir, olmazsa harf duyarsız arama. */
-function findIn(map, w) {
-  if (map.has(w)) return map.get(w);
-  const lower = w.toLocaleLowerCase('tr');
-  for (const [k, v] of map) {
-    if (k.toLocaleLowerCase('tr') === lower) return v;
+  /** FreeDict'teki Türkçe karşılıklar; yoksa null. */
+  function freeDictTr(w, cb) {
+    loadFreeDict(chunkOf(w), function (err, obj) {
+      if (!obj) { cb(null, null); return; }
+      var key = String(w).toLowerCase();
+      var hit = hasOwn(obj, key) ? obj[key] : null;
+      cb(null, (hit && hit.length) ? hit : null);
+    });
   }
-  return null;
-}
 
-/** Kelimeyi doğru harf parçasından getirir. */
-async function findWord(dir, w) {
-  const map = await loadChunk(dir, chunkOf(w));
-  return findIn(map, w);
-}
-
-/**
- * Tek bir kelimeyi getirir.
- *
- * Çekimli biçim bulunamazsa gövdeye düşülür ve dönen kayda `via: 'stem'`
- * ile `lemma` eklenir. Bu işaret arayüzde gösterilir: kullanıcı "books"
- * aradığında "book" maddesini gördüğünü bilmeli, aksi hâlde çekimli biçimin
- * kendi maddesi varmış gibi görünür.
- *
- * @returns {Promise<object|null>}
- */
-export async function lookup(word, dir) {
-  const w = String(word || '').trim();
-  if (!w) return null;
-
-  const direct = await findWord(dir, w);
-  if (direct) return dir === 'en-tr' ? withFreeDict(direct) : direct;
-
-  if (dir === 'en-tr') {
-    for (const stem of enStems(w)) {
-      const hit = await findWord(dir, stem);
-      if (hit) return withFreeDict({ ...hit, via: 'stem', lemma: hit.w });
+  /**
+   * Maddenin hiç Türkçe karşılığı yoksa FreeDict'ten ekler.
+   * Madde zaten Türkçe taşıyorsa DOKUNULMAZ (anlam etiketi olmadığı için).
+   */
+  function withFreeDict(e, cb) {
+    var senses = e.s || [];
+    for (var i = 0; i < senses.length; i++) {
+      if (senses[i].tr && senses[i].tr.length) { cb(null, e); return; }
     }
-
-    // Ana sözlükte hiç yok. Yalnızca FreeDict'te olabilir — o durumda
-    // yalnızca karşılıkları gösterilir (tanım, örnek, IPA yoktur).
-    const tr = await freeDictTr(w);
-    if (tr) return { w, pos: '', s: [], wtr: tr, via: 'freedict' };
-    return null;
+    freeDictTr(e.w, function (err, tr) {
+      if (!tr) { cb(null, e); return; }
+      var c = copy(e);
+      c.wtr = tr;
+      cb(null, c);
+    });
   }
 
-  // TR → EN: Türkçe çekim eki fazlalığı için kısaltarak dene (en fazla 3 harf)
-  for (let cut = 1; cut <= 3 && w.length - cut > 2; cut++) {
-    const hit = await findWord(dir, w.slice(0, -cut));
-    if (hit) return { ...hit, via: 'stem', lemma: hit.w };
+  /* ------------------------------------------------------------ çekim soyma */
+
+  function enStems(w) {
+    var out = [];
+    var low = w.toLowerCase();
+    function push(s) {
+      if (s.length >= 2 && s.toLowerCase() !== low && out.indexOf(s) < 0) out.push(s);
+    }
+    var tail;
+    if (low.slice(-3) === 'ies') push(w.slice(0, -3) + 'y');
+    if (low.slice(-3) === 'ied') push(w.slice(0, -3) + 'y');
+    if (low.slice(-2) === 'es') { push(w.slice(0, -2)); push(w.slice(0, -1)); }
+    if (low.slice(-1) === 's') push(w.slice(0, -1));
+    if (low.slice(-3) === 'est') push(w.slice(0, -3));
+    if (low.slice(-2) === 'ed') { push(w.slice(0, -2)); push(w.slice(0, -2) + 'e'); push(w.slice(0, -1)); }
+    if (low.slice(-3) === 'ing') { push(w.slice(0, -3)); push(w.slice(0, -3) + 'e'); }
+    if (low.slice(-2) === 'er') { push(w.slice(0, -2)); push(w.slice(0, -2) + 'e'); push(w.slice(0, -1)); }
+    // çift ünsüz kırpma: running -> run, planned -> plan
+    var dbl = low.match(/^(.*?)([bcdfglmnprt])\2(ed|ing)$/);
+    if (dbl) push(w.slice(0, dbl[1].length) + dbl[2]);
+    return out;
   }
-  return null;
-}
 
-/* ------------------------------------------------------------------ yardımcı */
+  /* ----------------------------------------------------------------- lookup */
 
-/** Belirli bir yön için kaç kelime var. */
-export async function wordCount(dir) {
-  try {
-    const m = await loadManifest();
-    return m?.dirs?.[dir]?.count ?? 0;
-  } catch {
-    return 0;
+  /**
+   * Tek kelimeyi getirir.
+   * Dönen kayıt: sözlük maddesi ya da null.
+   * Çekimli biçimden gövdeye düşüldüyse `via:'stem'`, `lemma` eklenir.
+   */
+  function lookup(word, dir, cb) {
+    var w = String(word == null ? '' : word).replace(/^\s+|\s+$/g, '');
+    if (!w) { cb(null, null); return; }
+
+    findIn(dir, w, function (err, direct) {
+      if (err) { cb(err); return; }
+      if (direct) {
+        if (dir === 'en-tr') withFreeDict(direct, cb);
+        else cb(null, direct);
+        return;
+      }
+
+      if (dir === 'en-tr') {
+        var stems = enStems(w);
+        var step = function (i) {
+          if (i >= stems.length) {
+            // Ana sözlükte hiç yok: yalnızca FreeDict'te olabilir.
+            freeDictTr(w, function (e2, tr) {
+              if (tr) cb(null, { w: w, pos: '', s: [], wtr: tr, via: 'freedict' });
+              else cb(null, null);
+            });
+            return;
+          }
+          findIn(dir, stems[i], function (e3, hit) {
+            if (e3) { cb(e3); return; }
+            if (hit) {
+              withFreeDict(copy(hit), function (e4, full) {
+                full.via = 'stem';
+                full.lemma = hit.w;
+                cb(null, full);
+              });
+              return;
+            }
+            step(i + 1);
+          });
+        };
+        step(0);
+        return;
+      }
+
+      // TR → EN: Türkçe çekim eki fazlalığı için kısaltarak dene (en fazla 3 harf)
+      var cut = 1;
+      var cutStep = function () {
+        if (cut > 3 || w.length - cut <= 2) { cb(null, null); return; }
+        var stem = w.slice(0, w.length - cut);
+        findIn(dir, stem, function (e5, hit) {
+          if (e5) { cb(e5); return; }
+          if (hit) {
+            var c = copy(hit);
+            c.via = 'stem';
+            c.lemma = hit.w;
+            cb(null, c);
+            return;
+          }
+          cut++;
+          cutStep();
+        });
+      };
+      cutStep();
+    });
   }
-}
 
-/** Önbelleği boşaltır (ayarlar ekranından çağrılır). */
-export function resetMemoryCache() {
-  _indexCache.clear();
-  _chunkCache.clear();
-  _fdCache.clear();
-  _manifest = null;
-  _tag = null;
-  _fdTag = null;
-  _pruned = false;
-}
+  function resetMemoryCache() {
+    manifest = null;
+    indexes = {};
+    chunks = {};
+    freeDicts = {};
+  }
 
-export default { loadManifest, loadIndex, loadChunk, lookup, chunkOf, wordCount, dataTag, resetMemoryCache };
+  root.LumenDict = {
+    loadManifest: loadManifest,
+    loadIndex: loadIndex,
+    lookup: lookup,
+    resetMemoryCache: resetMemoryCache
+  };
+})(typeof window !== 'undefined' ? window : this);

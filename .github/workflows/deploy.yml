@@ -106,7 +106,7 @@ jobs:
           # Önceden path: . veriliyordu; bu .git dizinini (60 MB) ve tools/
           # altındaki geliştirme araçlarını da yayın paketine koyuyordu.
           mkdir -p dist
-          cp -r index.html manifest.webmanifest sw.js css js vendor icons data dist/
+          cp -r index.html manifest.webmanifest sw.js css js icons data dist/
           echo "paket boyutu: $(du -sh dist | cut -f1)"
 
       - name: Paketi yükle
